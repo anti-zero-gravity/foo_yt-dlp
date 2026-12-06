@@ -1,0 +1,86 @@
+#pragma once
+#include "stdafx.h"
+#include "guids.h"
+
+namespace fb2k_playsound {
+
+enum class RenderMode : uint32_t {
+    FfmpegDirect = 0, // FFmpeg direct pcm_s24le (with automatic fallback to fb2k decoder)
+    Fb2kDsp      = 1, // foobar2000 decoder + active DSP chain -> pcm_s24le
+};
+
+inline constexpr wchar_t kDefaultSoundAliasRegSubkey[] =
+    L"AppEvents\\Schemes\\Apps\\.Default\\Notification.Looping.Call10\\.Current";
+
+inline constexpr uint32_t kDefaultAffinityMask = 2u; // CPU#1 (1 << 1)
+
+// UTF-8 <-> UTF-16 helpers
+std::wstring utf8_to_wide(const char* str);
+std::wstring utf8_to_wide(const std::string& str);
+std::string wide_to_utf8(const std::wstring& wstr);
+
+// Path helpers
+std::wstring expand_and_trim_path(const std::wstring& raw_path);
+bool file_exists_w(const std::wstring& path);
+bool dir_exists_w(const std::wstring& path);
+std::wstring join_path_w(const std::wstring& dir, const std::wstring& leaf);
+std::wstring get_parent_dir_w(const std::wstring& path);
+std::wstring get_full_path_w(const std::wstring& path);
+std::wstring get_this_module_dir_w();
+
+// Executable discovery
+std::wstring resolve_playsound_exe_path(
+    const std::wstring& configured_path,
+    const std::wstring& module_dir);
+
+std::wstring resolve_ffmpeg_exe_path(
+    const std::wstring& configured_path,
+    const std::wstring& module_dir,
+    const std::wstring& profile_dir);
+
+// Interactive FFmpeg installation (winget or official release zip into tools_dir)
+bool install_ffmpeg_interactive(
+    HWND parent_wnd,
+    const std::wstring& tools_dir,
+    std::wstring& out_ffmpeg_path,
+    std::wstring& out_status_msg);
+
+// CPU affinity mask parsing (32-bit playsound.exe compatible: decimal or 0x hex, fallback = 2)
+uint32_t parse_affinity_mask(
+    const char* text,
+    bool* out_used_fallback = nullptr);
+
+std::wstring format_affinity_summary(
+    const char* raw_text);
+
+std::wstring format_affinity_arg_for_playsound(
+    const char* raw_text);
+
+// Windows Sound Alias Registry helpers
+bool read_sound_alias_registry(
+    std::wstring& out_wav_path,
+    const wchar_t* reg_subkey = kDefaultSoundAliasRegSubkey);
+
+bool sync_sound_alias_registry(
+    const std::wstring& wav_full_path,
+    bool* out_was_updated = nullptr,
+    std::wstring* out_error = nullptr,
+    const wchar_t* reg_subkey = kDefaultSoundAliasRegSubkey);
+
+#ifdef FB2K_PLUGIN_BUILD
+// foobar2000 persistent configuration accessors
+extern cfg_string cfg_wav_dir;
+extern cfg_string cfg_playsound_path;
+extern cfg_string cfg_ffmpeg_path;
+extern cfg_string cfg_affinity_mask;
+extern cfg_uint   cfg_render_mode;
+
+std::wstring get_fb2k_profile_dir_w();
+std::wstring get_effective_wav_dir_w(const char* override_utf8 = nullptr);
+std::wstring get_target_wav_path_w(const char* override_wav_dir_utf8 = nullptr);
+std::wstring get_effective_playsound_exe_w(const char* override_utf8 = nullptr);
+std::wstring get_effective_ffmpeg_exe_w(const char* override_utf8 = nullptr);
+RenderMode get_effective_render_mode();
+#endif
+
+} // namespace fb2k_playsound

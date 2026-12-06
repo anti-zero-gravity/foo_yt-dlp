@@ -1,0 +1,450 @@
+#include "../src/plugin/stdafx.h"
+#include "../src/plugin/config.h"
+#include "../src/plugin/playsound_runner.h"
+#include "../src/plugin/wav_renderer.h"
+
+#include <shellapi.h>
+#include <chrono>
+#include <cstdio>
+#include <iostream>
+#include <limits>
+
+using namespace fb2k_playsound;
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+void check_impl(bool cond, const char* expr, int line) {
+    ++g_checks;
+    if (!cond) {
+        ++g_failures;
+        std::cerr << "[FAIL] Line " << line << ": " << expr << "\n";
+    }
+}
+
+#define CHECK(expr) check_impl(static_cast<bool>(expr), #expr, __LINE__)
+
+int32_t read_pcm24_le(const uint8_t* p) {
+    int32_t v = static_cast<int32_t>(p[0]) |
+                (static_cast<int32_t>(p[1]) << 8) |
+                (static_cast<int32_t>(p[2]) << 16);
+    if (v & 0x00800000) {
+        v |= ~0x00FFFFFF; // sign-extend 24-bit -> 32-bit
+    }
+    return v;
+}
+
+bool pe_dll_exports_symbol(const std::wstring& dll_path, const char* symbol_name) {
+    HANDLE hFile = CreateFileW(dll_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
+    DWORD sz = GetFileSize(hFile, nullptr);
+    if (sz < 512 || sz == INVALID_FILE_SIZE) {
+        CloseHandle(hFile);
+        return false;
+    }
+    std::vector<uint8_t> buf(sz);
+    DWORD rd = 0;
+    bool ok = ReadFile(hFile, buf.data(), sz, &rd, nullptr) && (rd == sz);
+    CloseHandle(hFile);
+    if (!ok) return false;
+
+    auto rva_to_off = [&](uint32_t rva, uint32_t pe_off, uint16_t num_sec, uint16_t opt_sz) -> uint32_t {
+        uint32_t sec_table = pe_off + 24 + opt_sz;
+        for (uint16_t i = 0; i < num_sec; ++i) {
+            uint32_t s = sec_table + i * 40;
+            if (s + 40 > buf.size()) break;
+            uint32_t va = *reinterpret_cast<const uint32_t*>(&buf[s + 12]);
+            uint32_t vsz = *reinterpret_cast<const uint32_t*>(&buf[s + 8]);
+            uint32_t raw_sz = *reinterpret_cast<const uint32_t*>(&buf[s + 16]);
+            uint32_t raw_ptr = *reinterpret_cast<const uint32_t*>(&buf[s + 20]);
+            uint32_t span = (vsz > raw_sz) ? vsz : raw_sz;
+            if (rva >= va && rva < va + span) {
+                return raw_ptr + (rva - va);
+            }
+        }
+        return 0;
+    };
+
+    uint32_t pe_off = *reinterpret_cast<const uint32_t*>(&buf[0x3C]);
+    if (pe_off + 264 > buf.size()) return false;
+    uint16_t num_sec = *reinterpret_cast<const uint16_t*>(&buf[pe_off + 6]);
+    uint16_t opt_sz = *reinterpret_cast<const uint16_t*>(&buf[pe_off + 20]);
+    uint16_t magic = *reinterpret_cast<const uint16_t*>(&buf[pe_off + 24]);
+
+    uint32_t exp_rva = 0;
+    if (magic == 0x20B) { // PE32+ (x64)
+        exp_rva = *reinterpret_cast<const uint32_t*>(&buf[pe_off + 24 + 112]);
+    } else if (magic == 0x10B) { // PE32 (x86)
+        exp_rva = *reinterpret_cast<const uint32_t*>(&buf[pe_off + 24 + 96]);
+    }
+    if (exp_rva == 0) return false;
+
+    uint32_t exp_off = rva_to_off(exp_rva, pe_off, num_sec, opt_sz);
+    if (exp_off == 0 || exp_off + 40 > buf.size()) return false;
+
+    uint32_t num_names = *reinterpret_cast<const uint32_t*>(&buf[exp_off + 24]);
+    uint32_t names_rva = *reinterpret_cast<const uint32_t*>(&buf[exp_off + 32]);
+    uint32_t names_off = rva_to_off(names_rva, pe_off, num_sec, opt_sz);
+    if (names_off == 0 || names_off + num_names * 4 > buf.size()) return false;
+
+    for (uint32_t i = 0; i < num_names; ++i) {
+        uint32_t n_rva = *reinterpret_cast<const uint32_t*>(&buf[names_off + i * 4]);
+        uint32_t n_off = rva_to_off(n_rva, pe_off, num_sec, opt_sz);
+        if (n_off > 0 && n_off < buf.size()) {
+            const char* name = reinterpret_cast<const char*>(&buf[n_off]);
+            if (std::strcmp(name, symbol_name) == 0) return true;
+        }
+    }
+    return false;
+}
+
+void test_affinity_mask_parsing() {
+    bool fb = false;
+    CHECK(parse_affinity_mask(nullptr, &fb) == 2u && fb);
+    CHECK(parse_affinity_mask("", &fb) == 2u && fb);
+    CHECK(parse_affinity_mask("   \t\r\n  ", &fb) == 2u && fb);
+    CHECK(parse_affinity_mask("0", &fb) == 2u && fb);
+    CHECK(parse_affinity_mask("0x0", &fb) == 2u && fb);
+    CHECK(parse_affinity_mask("-2", &fb) == 2u && fb);
+    CHECK(parse_affinity_mask("+2", &fb) == 2u && fb);
+    CHECK(parse_affinity_mask("16abc", &fb) == 2u && fb);
+    CHECK(parse_affinity_mask("4294967296", &fb) == 2u && fb);   // 2^32 overflow
+    CHECK(parse_affinity_mask("0x100000000", &fb) == 2u && fb);  // 2^32 hex overflow
+
+    CHECK(parse_affinity_mask("1", &fb) == 1u && !fb);
+    CHECK(parse_affinity_mask("2", &fb) == 2u && !fb);
+    CHECK(parse_affinity_mask("2048", &fb) == 2048u && !fb);
+    CHECK(parse_affinity_mask("  0x800  ", &fb) == 2048u && !fb);
+    CHECK(parse_affinity_mask("0X80000000", &fb) == 2147483648u && !fb);
+    CHECK(parse_affinity_mask("4294967295", &fb) == 0xFFFFFFFFu && !fb);
+
+    CHECK(format_affinity_arg_for_playsound("2048") == L"0x800");
+    CHECK(format_affinity_arg_for_playsound("invalid") == L"0x2");
+    CHECK(format_affinity_summary("0x800").find(L"#11") != std::wstring::npos);
+}
+
+void test_paths_and_quoting(const std::wstring& repo_root) {
+    // UTF-8 <-> UTF-16 roundtrip with Japanese + spaces
+    const std::wstring orig = L"D:\\音楽 ライブラリ\\テスト アルバム\\01 曲名.flac";
+    CHECK(utf8_to_wide(wide_to_utf8(orig)) == orig);
+
+    // Pasted quoted path + env expansion
+    std::wstring expanded = expand_and_trim_path(L"  \"%SystemRoot%\\System32\"  ");
+    CHECK(!expanded.empty() && expanded.front() != L'"' && dir_exists_w(expanded));
+
+    // CommandLineToArgvW verification for tricky paths (spaces, quotes, trailing backslash)
+    const std::vector<std::wstring> tricky_args = {
+        L"simple.wav",
+        L"C:\\Music Folder\\image.wav",
+        L"C:\\Trailing Slash\\",
+        L"arg with \"inner\" quotes\\"
+    };
+    std::wstring cmd = L"\"dummy.exe\"";
+    for (const auto& a : tricky_args) {
+        cmd += L" " + quote_win32_arg(a);
+    }
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(cmd.c_str(), &argc);
+    CHECK(argv != nullptr && argc == static_cast<int>(tricky_args.size() + 1));
+    if (argv) {
+        for (size_t i = 0; i < tricky_args.size(); ++i) {
+            CHECK(tricky_args[i] == argv[i + 1]);
+        }
+        LocalFree(argv);
+    }
+
+    // playsound.exe resolution: build\playsound.exe and build\x64 -> parent fallback
+    std::wstring build_dir = join_path_w(repo_root, L"build");
+    std::wstring build_x64_dir = join_path_w(build_dir, L"x64");
+    CHECK(!resolve_playsound_exe_path(L"", build_dir).empty());
+    CHECK(!resolve_playsound_exe_path(L"", build_x64_dir).empty());
+    CHECK(resolve_playsound_exe_path(L"C:\\nonexistent_dir_12345\\playsound.exe", build_dir).empty());
+}
+
+void test_registry_isolated() {
+    // Capture live sound alias before test to prove we NEVER mutate it
+    std::wstring live_before;
+    bool had_live_before = read_sound_alias_registry(live_before);
+
+    const wchar_t* kTestSubkey = L"Software\\fb2k_playsound_unit_test_isolated\\Current";
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\fb2k_playsound_unit_test_isolated");
+
+    bool updated = false;
+    std::wstring err;
+
+    // Empty path rejected
+    CHECK(!sync_sound_alias_registry(L"", &updated, &err, kTestSubkey));
+    CHECK(!err.empty());
+
+    // Initial write (Unicode path)
+    const std::wstring path1 = L"Y:\\M\\playsound\\日本語テスト\\image.wav";
+    CHECK(sync_sound_alias_registry(path1, &updated, &err, kTestSubkey) && updated);
+
+    std::wstring read_back;
+    CHECK(read_sound_alias_registry(read_back, kTestSubkey) && read_back == path1);
+
+    // Idempotent write (no redundant write)
+    CHECK(sync_sound_alias_registry(path1, &updated, &err, kTestSubkey) && !updated);
+
+    // Update to new path
+    const std::wstring path2 = L"R:\\ramdisk\\image.wav";
+    CHECK(sync_sound_alias_registry(path2, &updated, &err, kTestSubkey) && updated);
+    CHECK(read_sound_alias_registry(read_back, kTestSubkey) && read_back == path2);
+
+    // Cleanup disposable test key
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\fb2k_playsound_unit_test_isolated");
+
+    // Verify live sound alias registry was NOT touched
+    std::wstring live_after;
+    bool had_live_after = read_sound_alias_registry(live_after);
+    CHECK(had_live_before == had_live_after && live_before == live_after);
+}
+
+void test_pcm24_wav_writer(const std::wstring& tmp_dir) {
+    ensure_directory_exists(tmp_dir);
+
+    // 1. Stereo 48kHz boundary clamping + NaN handling
+    const std::wstring wav_stereo = join_path_w(tmp_dir, L"writer_stereo.wav");
+    {
+        Pcm24WavWriter w;
+        std::wstring err;
+        CHECK(w.open(wav_stereo, 48000, 2, 0, &err));
+        const float samples[8] = {
+            -2.0f,
+            -1.0f,
+            -0.5f,
+            0.0f,
+            0.5f,
+            1.0f,
+            2.0f,
+            std::numeric_limits<float>::quiet_NaN()
+        };
+        CHECK(w.write_samples(samples, 8, &err));
+        CHECK(w.frames_written() == 4);
+        CHECK(w.finalize(&err));
+    }
+
+    {
+        HANDLE h = CreateFileW(wav_stereo.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD sz = GetFileSize(h, nullptr);
+            CHECK(sz == 68 + 24);
+            std::vector<uint8_t> b(sz);
+            DWORD rd = 0;
+            CHECK(ReadFile(h, b.data(), sz, &rd, nullptr) && rd == sz);
+            CloseHandle(h);
+
+            CHECK(std::memcmp(&b[0], "RIFF", 4) == 0);
+            CHECK(*reinterpret_cast<uint32_t*>(&b[4]) == 84u);
+            CHECK(std::memcmp(&b[8], "WAVE", 4) == 0);
+            CHECK(std::memcmp(&b[12], "fmt ", 4) == 0);
+            CHECK(*reinterpret_cast<uint32_t*>(&b[16]) == 40u);
+            CHECK(*reinterpret_cast<uint16_t*>(&b[20]) == 0xFFFEu);
+            CHECK(*reinterpret_cast<uint16_t*>(&b[22]) == 2u);
+            CHECK(*reinterpret_cast<uint32_t*>(&b[24]) == 48000u);
+            CHECK(*reinterpret_cast<uint16_t*>(&b[34]) == 24u);
+            CHECK(std::memcmp(&b[60], "data", 4) == 0);
+            CHECK(*reinterpret_cast<uint32_t*>(&b[64]) == 24u);
+
+            CHECK(read_pcm24_le(&b[68 + 0])  == -8388608);
+            CHECK(read_pcm24_le(&b[68 + 3])  == -8388608);
+            CHECK(read_pcm24_le(&b[68 + 6])  == -4194304);
+            CHECK(read_pcm24_le(&b[68 + 9])  == 0);
+            CHECK(read_pcm24_le(&b[68 + 12]) == 4194304);
+            CHECK(read_pcm24_le(&b[68 + 15]) == 8388607);
+            CHECK(read_pcm24_le(&b[68 + 18]) == 8388607);
+            CHECK(read_pcm24_le(&b[68 + 21]) == 0); // NaN -> 0
+        }
+    }
+
+    // 2. Mono odd-byte RIFF word-alignment pad check (3 samples = 9 bytes + 1 pad byte)
+    const std::wstring wav_mono = join_path_w(tmp_dir, L"writer_mono_odd.wav");
+    {
+        Pcm24WavWriter w;
+        CHECK(w.open(wav_mono, 44100, 1));
+        const double mono_samples[3] = { 0.25, -0.25, 0.0 };
+        CHECK(w.write_samples(mono_samples, 3));
+        CHECK(w.finalize());
+
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        CHECK(GetFileAttributesExW(wav_mono.c_str(), GetFileExInfoStandard, &fad));
+        CHECK(fad.nFileSizeLow == 68u + 9u + 1u); // 78 bytes (even-aligned)
+    }
+
+    // 3. abort_and_delete removes partial file
+    const std::wstring wav_aborted = join_path_w(tmp_dir, L"writer_aborted.wav");
+    {
+        Pcm24WavWriter w;
+        CHECK(w.open(wav_aborted, 48000, 2));
+        const float s[2] = { 0.1f, -0.1f };
+        CHECK(w.write_samples(s, 2));
+        w.abort_and_delete();
+        CHECK(!file_exists_w(wav_aborted));
+    }
+}
+
+void test_ffmpeg_renderer(const std::wstring& repo_root, const std::wstring& tmp_dir) {
+    std::wstring ff = resolve_ffmpeg_exe_path(L"", join_path_w(repo_root, L"build"), tmp_dir);
+    CHECK(!ff.empty());
+    if (ff.empty()) return;
+
+    const std::wstring unicode_sub = join_path_w(tmp_dir, L"日本語 スペース テスト");
+    ensure_directory_exists(unicode_sub);
+
+    // Create a 1.0s 48kHz stereo source FLAC using Pcm24WavWriter -> ffmpeg
+    const std::wstring src_wav = join_path_w(unicode_sub, L"src_1sec.wav");
+    {
+        Pcm24WavWriter w;
+        CHECK(w.open(src_wav, 48000, 2));
+        std::vector<float> pcm(48000 * 2, 0.125f);
+        CHECK(w.write_samples(pcm.data(), pcm.size()));
+        CHECK(w.finalize());
+    }
+
+    // Render sliced 0.40s segment starting at 0.25s
+    const std::wstring out_wav = join_path_w(unicode_sub, L"image.wav");
+    FfmpegRenderRequest req;
+    req.ffmpeg_exe = ff;
+    req.input_path = src_wav;
+    req.output_wav_path = out_wav;
+    req.start_sec = 0.25;
+    req.duration_sec = 0.40;
+
+    std::atomic<bool> cancel{false};
+    std::wstring err;
+    CHECK(render_wav_with_ffmpeg(req, &cancel, &err));
+    CHECK(file_exists_w(out_wav));
+
+    // Verify rendered segment size (~19200 frames * 6 bytes = 115200 data bytes)
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    CHECK(GetFileAttributesExW(out_wav.c_str(), GetFileExInfoStandard, &fad));
+    CHECK(fad.nFileSizeLow >= 115000u && fad.nFileSizeLow <= 116000u);
+
+    // Error path: nonexistent input file deletes existing out_wav or fails cleanly without leaving corrupt WAV
+    FfmpegRenderRequest bad_req = req;
+    bad_req.input_path = join_path_w(unicode_sub, L"missing_input.flac");
+    CHECK(!render_wav_with_ffmpeg(bad_req, &cancel, &err));
+    CHECK(!err.empty());
+
+    // Pre-cancelled flag
+    cancel.store(true);
+    CHECK(!render_wav_with_ffmpeg(req, &cancel, &err));
+}
+
+void test_playsound_runner_lifecycle() {
+    std::wstring cmd_exe = expand_and_trim_path(L"%SystemRoot%\\System32\\cmd.exe");
+    CHECK(file_exists_w(cmd_exe));
+
+    // 1. Natural exit fires callback and sets finished_naturally() == true
+    {
+        PlaysoundRunner runner;
+        std::atomic<int> cb_count{0};
+        HANDLE hDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+        std::wstring err;
+        CHECK(runner.start(cmd_exe, L"/c exit 0", [&](DWORD code) {
+            if (code == 0) cb_count.fetch_add(1);
+            SetEvent(hDone);
+        }, &err));
+
+        CHECK(WaitForSingleObject(hDone, 5000) == WAIT_OBJECT_0);
+        CloseHandle(hDone);
+        CHECK(cb_count.load() == 1);
+        CHECK(runner.finished_naturally());
+        CHECK(runner.last_exit_code() == 0);
+    }
+
+    // 2. Manual stop terminates long-running process fast and does NOT fire natural-exit callback
+    {
+        PlaysoundRunner runner;
+        std::atomic<int> cb_count{0};
+        CHECK(runner.start(cmd_exe, L"/c ping -n 6 127.0.0.1 >nul", [&](DWORD) {
+            cb_count.fetch_add(1);
+        }));
+        Sleep(80);
+        CHECK(runner.is_running());
+
+        auto t0 = std::chrono::steady_clock::now();
+        runner.stop();
+        auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+
+        CHECK(!runner.is_running());
+        CHECK(!runner.finished_naturally());
+        CHECK(cb_count.load() == 0);
+        CHECK(elapsed_ms < 1500);
+    }
+
+    // 3. Rapid start/restart stress test
+    {
+        PlaysoundRunner runner;
+        for (int i = 0; i < 8; ++i) {
+            CHECK(runner.start(cmd_exe, L"/c ping -n 4 127.0.0.1 >nul"));
+        }
+        runner.stop();
+        CHECK(!runner.is_running());
+    }
+}
+
+void test_built_dlls(const std::wstring& repo_root) {
+    const std::wstring dll_x64 = join_path_w(repo_root, L"build\\x64\\foo_fb2k_playsound.dll");
+    const std::wstring dll_x86 = join_path_w(repo_root, L"build\\x86\\foo_fb2k_playsound.dll");
+
+    CHECK(file_exists_w(dll_x64));
+    CHECK(file_exists_w(dll_x86));
+    CHECK(pe_dll_exports_symbol(dll_x64, "foobar2000_get_interface"));
+    CHECK(pe_dll_exports_symbol(dll_x86, "foobar2000_get_interface"));
+
+#if defined(_M_X64)
+    // Read-only dynamic load test using shared.dll from D:\music\foobar2000 if present
+    const std::wstring fb2k_dir = L"D:\\music\\foobar2000";
+    if (file_exists_w(join_path_w(fb2k_dir, L"shared.dll"))) {
+        SetDllDirectoryW(fb2k_dir.c_str());
+        HMODULE hMod = LoadLibraryW(dll_x64.c_str());
+        CHECK(hMod != nullptr);
+        if (hMod) {
+            FARPROC proc = GetProcAddress(hMod, "foobar2000_get_interface");
+            CHECK(proc != nullptr);
+            FreeLibrary(hMod);
+        }
+        SetDllDirectoryW(nullptr);
+    }
+#endif
+}
+
+} // namespace
+
+int wmain() {
+    std::wstring exe_dir = get_this_module_dir_w();
+    // exe is in <repo>\build\tests\<arch>\test_core.exe -> 3 levels up is <repo>
+    std::wstring repo_root = get_parent_dir_w(get_parent_dir_w(get_parent_dir_w(exe_dir)));
+    std::wstring tmp_dir = join_path_w(repo_root, L"build\\tests\\tmp_" + std::to_wstring(GetCurrentProcessId()));
+
+    std::cout << "Running fb2k-snd core test suite (" << (sizeof(void*) == 8 ? "x64" : "x86") << ")...\n";
+
+    test_affinity_mask_parsing();
+    test_paths_and_quoting(repo_root);
+    test_registry_isolated();
+    test_pcm24_wav_writer(tmp_dir);
+    test_ffmpeg_renderer(repo_root, tmp_dir);
+    test_playsound_runner_lifecycle();
+    test_built_dlls(repo_root);
+
+    // Clean up temporary test files
+    std::wstring cleanup_cmd = L"\"" + expand_and_trim_path(L"%SystemRoot%\\System32\\cmd.exe") +
+                               L"\" /c rmdir /s /q " + quote_win32_arg(tmp_dir);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, cleanup_cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+
+    std::cout << "Completed " << g_checks << " assertions, " << g_failures << " failure(s).\n";
+    return (g_failures == 0) ? 0 : 1;
+}
