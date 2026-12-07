@@ -2,6 +2,8 @@
 
 **yt-dlp Audio Bridge - foobar2000 component (x64 & x86)**
 
+[日本語ガイド (spec_ja.md)](spec_ja.md)
+
 Direct `yt-dlp` YouTube integration, FFmpeg media audio decoder (`.ts`, `.m2ts`, `.avi`, `.flv`, `.mov`, etc.), and a zero-device-occupation 24-bit PCM WAV (`pcm_s24le`) + `playsound.exe` (`sndPlaySoundA`) output bridge for **foobar2000 v2.0+**.
 
 ---
