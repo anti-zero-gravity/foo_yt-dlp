@@ -28,11 +28,16 @@ public:
         std::string ps_path = GetItemUtf8(IDC_EDIT_PLAYSOUND_PATH);
         std::string ff_path = GetItemUtf8(IDC_EDIT_FFMPEG_PATH);
         std::string mask_str = GetItemUtf8(IDC_EDIT_AFFINITY_MASK);
+        std::string yt_dir = GetItemUtf8(IDC_EDIT_YT_DIR);
+        std::string flying_str = GetItemUtf8(IDC_EDIT_FLYING_MS);
 
         if (expand_and_trim_path(utf8_to_wide(mask_str)).empty()) {
             mask_str = "2";
             SetItemUtf8(IDC_EDIT_AFFINITY_MASK, mask_str);
         }
+
+        uint32_t flying_ms = ParseFlyingOverlapMs(flying_str);
+        SetItemUtf8(IDC_EDIT_FLYING_MS, std::to_string(flying_ms));
 
         int sel = static_cast<int>(SendDlgItemMessageW(IDC_CMB_RENDER_MODE, CB_GETCURSEL, 0, 0));
         if (sel < 0) sel = 0;
@@ -42,16 +47,22 @@ public:
         cfg_ffmpeg_path = ff_path.c_str();
         cfg_affinity_mask = mask_str.c_str();
         cfg_render_mode = static_cast<t_uint32>(sel);
+        cfg_youtube_dir = yt_dir.c_str();
+        cfg_flying_overlap_ms = flying_ms;
 
         std::wstring eff_dir = get_effective_wav_dir_w();
         if (!eff_dir.empty()) {
             SHCreateDirectoryExW(nullptr, eff_dir.c_str(), nullptr);
         }
+        std::wstring eff_yt_dir = get_effective_youtube_dir_w();
+        if (!eff_yt_dir.empty()) {
+            SHCreateDirectoryExW(nullptr, eff_yt_dir.c_str(), nullptr);
+        }
 
         std::wstring target_wav = get_target_wav_path_w();
         std::wstring reg_err;
         if (!sync_sound_alias_registry(target_wav, nullptr, &reg_err)) {
-            FB2K_console_formatter() << "fb2k-snd: Failed to update sound alias registry: "
+            FB2K_console_formatter() << "fb2k-playsound: Failed to update sound alias registry: "
                                      << wide_to_utf8(reg_err).c_str();
         }
 
@@ -65,6 +76,8 @@ public:
         SetItemUtf8(IDC_EDIT_PLAYSOUND_PATH, "");
         SetItemUtf8(IDC_EDIT_FFMPEG_PATH, "");
         SetItemUtf8(IDC_EDIT_AFFINITY_MASK, "2");
+        SetItemUtf8(IDC_EDIT_YT_DIR, "");
+        SetItemUtf8(IDC_EDIT_FLYING_MS, "80");
         SendDlgItemMessageW(IDC_CMB_RENDER_MODE, CB_SETCURSEL, 0, 0);
         m_loading = false;
 
@@ -78,12 +91,15 @@ public:
         COMMAND_HANDLER_EX(IDC_EDIT_PLAYSOUND_PATH, EN_CHANGE, OnAnyEditChange)
         COMMAND_HANDLER_EX(IDC_EDIT_FFMPEG_PATH, EN_CHANGE, OnAnyEditChange)
         COMMAND_HANDLER_EX(IDC_EDIT_AFFINITY_MASK, EN_CHANGE, OnAnyEditChange)
+        COMMAND_HANDLER_EX(IDC_EDIT_YT_DIR, EN_CHANGE, OnAnyEditChange)
+        COMMAND_HANDLER_EX(IDC_EDIT_FLYING_MS, EN_CHANGE, OnAnyEditChange)
         COMMAND_HANDLER_EX(IDC_CMB_RENDER_MODE, CBN_SELCHANGE, OnAnyEditChange)
         COMMAND_HANDLER_EX(IDC_BTN_BROWSE_WAV_DIR, BN_CLICKED, OnBrowseWavDir)
         COMMAND_HANDLER_EX(IDC_BTN_BROWSE_PLAYSOUND, BN_CLICKED, OnBrowsePlaysound)
         COMMAND_HANDLER_EX(IDC_BTN_BROWSE_FFMPEG, BN_CLICKED, OnBrowseFfmpeg)
         COMMAND_HANDLER_EX(IDC_BTN_DETECT_FFMPEG, BN_CLICKED, OnDetectOrInstallFfmpeg)
         COMMAND_HANDLER_EX(IDC_BTN_SYNC_REGISTRY, BN_CLICKED, OnSyncRegistryNow)
+        COMMAND_HANDLER_EX(IDC_BTN_BROWSE_YT_DIR, BN_CLICKED, OnBrowseYoutubeDir)
     END_MSG_MAP()
 
 private:
@@ -106,6 +122,8 @@ private:
         SetItemUtf8(IDC_EDIT_PLAYSOUND_PATH, cfg_playsound_path.get().c_str());
         SetItemUtf8(IDC_EDIT_FFMPEG_PATH, cfg_ffmpeg_path.get().c_str());
         SetItemUtf8(IDC_EDIT_AFFINITY_MASK, cfg_affinity_mask.get().c_str());
+        SetItemUtf8(IDC_EDIT_YT_DIR, cfg_youtube_dir.get().c_str());
+        SetItemUtf8(IDC_EDIT_FLYING_MS, std::to_string(get_effective_flying_overlap_ms()));
 
         int mode_idx = (get_effective_render_mode() == RenderMode::Fb2kDsp) ? 1 : 0;
         SendDlgItemMessageW(IDC_CMB_RENDER_MODE, CB_SETCURSEL, mode_idx, 0);
@@ -174,20 +192,30 @@ private:
         if (!detected.empty()) {
             SetItemUtf8(IDC_EDIT_FFMPEG_PATH, wide_to_utf8(detected));
             std::wstring msg = L"Detected ffmpeg.exe:\n" + detected;
-            ::MessageBoxW(*this, msg.c_str(), L"fb2k-snd: FFmpeg Auto-Detected", MB_OK | MB_ICONINFORMATION);
+            ::MessageBoxW(*this, msg.c_str(), L"fb2k-playsound: FFmpeg Auto-Detected", MB_OK | MB_ICONINFORMATION);
             return;
         }
 
-        std::wstring tools_dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"fb2k-snd"), L"tools");
+        std::wstring tools_dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"fb2k-playsound"), L"tools");
         std::wstring installed_path;
         std::wstring status_msg;
         if (install_ffmpeg_interactive(*this, tools_dir, installed_path, status_msg)) {
             SetItemUtf8(IDC_EDIT_FFMPEG_PATH, wide_to_utf8(installed_path));
-            ::MessageBoxW(*this, status_msg.c_str(), L"fb2k-snd: FFmpeg Ready", MB_OK | MB_ICONINFORMATION);
+            ::MessageBoxW(*this, status_msg.c_str(), L"fb2k-playsound: FFmpeg Ready", MB_OK | MB_ICONINFORMATION);
         } else if (!status_msg.empty()) {
-            ::MessageBoxW(*this, status_msg.c_str(), L"fb2k-snd: FFmpeg Setup", MB_OK | MB_ICONWARNING);
+            ::MessageBoxW(*this, status_msg.c_str(), L"fb2k-playsound: FFmpeg Setup", MB_OK | MB_ICONWARNING);
         }
         UpdatePreviewLabels();
+    }
+
+    void OnBrowseYoutubeDir(UINT, int, CWindow) {
+        std::wstring initial = get_effective_youtube_dir_w(GetItemUtf8(IDC_EDIT_YT_DIR).c_str());
+        pfc::string8 out_dir;
+        if (uBrowseForFolder(*this, "Select YouTube Cache Directory", out_dir)) {
+            SetItemUtf8(IDC_EDIT_YT_DIR, out_dir.c_str());
+        } else {
+            (void)initial;
+        }
     }
 
     void OnSyncRegistryNow(UINT, int, CWindow) {
@@ -203,9 +231,9 @@ private:
         if (sync_sound_alias_registry(target_wav, &updated, &err)) {
             UpdatePreviewLabels();
             std::wstring msg = (updated ? L"Registry updated to:\n" : L"Registry already matches:\n") + target_wav;
-            ::MessageBoxW(*this, msg.c_str(), L"fb2k-snd: Registry Sync", MB_OK | MB_ICONINFORMATION);
+            ::MessageBoxW(*this, msg.c_str(), L"fb2k-playsound: Registry Sync", MB_OK | MB_ICONINFORMATION);
         } else {
-            ::MessageBoxW(*this, err.c_str(), L"fb2k-snd: Registry Sync Failed", MB_OK | MB_ICONERROR);
+            ::MessageBoxW(*this, err.c_str(), L"fb2k-playsound: Registry Sync Failed", MB_OK | MB_ICONERROR);
         }
     }
 
@@ -248,6 +276,24 @@ private:
         } else {
             SetDlgItemTextW(IDC_EDIT_REG_STATUS, L"[Unset]");
         }
+
+        std::string yt_u8 = GetItemUtf8(IDC_EDIT_YT_DIR);
+        std::wstring yt_lbl = L"Cache Dir: " + get_effective_youtube_dir_w(yt_u8.c_str());
+        SetDlgItemTextW(IDC_LBL_YT_DIR_STATUS, yt_lbl.c_str());
+    }
+
+    static uint32_t ParseFlyingOverlapMs(const std::string& raw) {
+        std::string trimmed;
+        for (char c : raw) {
+            if (c >= '0' && c <= '9') trimmed.push_back(c);
+        }
+        if (trimmed.empty()) return 80u;
+        try {
+            unsigned long v = std::stoul(trimmed);
+            return (v > 1000ul) ? 1000u : static_cast<uint32_t>(v);
+        } catch (...) {
+            return 80u;
+        }
     }
 
     std::string GetItemUtf8(int id) const {
@@ -273,6 +319,8 @@ private:
                GetItemUtf8(IDC_EDIT_PLAYSOUND_PATH) != std::string(cfg_playsound_path.get().c_str()) ||
                GetItemUtf8(IDC_EDIT_FFMPEG_PATH) != std::string(cfg_ffmpeg_path.get().c_str()) ||
                GetItemUtf8(IDC_EDIT_AFFINITY_MASK) != std::string(cfg_affinity_mask.get().c_str()) ||
+               GetItemUtf8(IDC_EDIT_YT_DIR) != std::string(cfg_youtube_dir.get().c_str()) ||
+               ParseFlyingOverlapMs(GetItemUtf8(IDC_EDIT_FLYING_MS)) != get_effective_flying_overlap_ms() ||
                static_cast<t_uint32>(sel) != cfg_render_mode.get_value();
     }
 
@@ -288,7 +336,7 @@ private:
 class preferences_page_fb2k_playsound : public preferences_page_impl<CFb2kPlaysoundPreferences> {
 public:
     const char* get_name() override {
-        return "fb2k-snd";
+        return "fb2k-playsound";
     }
     GUID get_guid() override {
         return guid_prefs_fb2k_playsound;

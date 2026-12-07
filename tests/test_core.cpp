@@ -2,6 +2,7 @@
 #include "../src/plugin/config.h"
 #include "../src/plugin/playsound_runner.h"
 #include "../src/plugin/wav_renderer.h"
+#include "../src/plugin/youtube_utils.h"
 
 #include <shellapi.h>
 #include <chrono>
@@ -415,6 +416,134 @@ void test_built_dlls(const std::wstring& repo_root) {
 #endif
 }
 
+void test_youtube_utils(const std::wstring& tmp_dir) {
+    CHECK(is_youtube_url("https://www.youtube.com/watch?v=8_09QVEGpeE"));
+    CHECK(is_youtube_url("https://youtu.be/8_09QVEGpeE"));
+    CHECK(is_youtube_url("https://music.youtube.com/watch?v=8_09QVEGpeE&list=PL12345"));
+    CHECK(is_youtube_url("https://www.youtube.com/playlist?list=PL1234567890"));
+    CHECK(is_youtube_url("yt+https://www.youtube.com/watch?v=8_09QVEGpeE"));
+    CHECK(!is_youtube_url("https://example.com/watch?v=8_09QVEGpeE"));
+    CHECK(!is_youtube_url("file://C:/music/test.flac"));
+
+    CHECK(!is_youtube_playlist_only_url("https://www.youtube.com/watch?v=8_09QVEGpeE&list=PL123"));
+    CHECK(is_youtube_playlist_only_url("https://www.youtube.com/playlist?list=PL123"));
+
+    CHECK(extract_video_id("https://www.youtube.com/watch?v=8_09QVEGpeE") == "8_09QVEGpeE");
+    CHECK(extract_video_id("https://youtu.be/8_09QVEGpeE?t=42") == "8_09QVEGpeE");
+    CHECK(extract_video_id("yt+https://www.youtube.com/watch?v=8_09QVEGpeE") == "8_09QVEGpeE");
+    CHECK(extract_video_id("261207_113610_[8_09QVEGpeE][aron!][title][3m35s][opus][48k][128].webm") == "8_09QVEGpeE");
+
+    CHECK(format_duration_ms_style(151) == L"2m31s");
+    CHECK(format_duration_ms_style(5172) == L"86m12s");
+    CHECK(format_duration_ms_style(5) == L"0m05s");
+    CHECK(format_asr_khz(48000) == L"48k");
+    CHECK(format_asr_khz(44100) == L"44.1k");
+    CHECK(sanitize_filename_field(L"a/b:c*[MV]?") == L"a_b_c_(MV)");
+
+    SYSTEMTIME st{};
+    st.wYear = 2026; st.wMonth = 12; st.wDay = 7;
+    st.wHour = 11; st.wMinute = 36; st.wSecond = 10;
+    CHECK(format_timestamp_yymmdd_hhmmss(st) == L"261207_113610");
+
+    std::wstring fn = build_youtube_cache_filename(
+        L"261207_113610", "8_09QVEGpeE", L"aron!", L"Song [MV]", 151, L"opus", 48000, 128, L"webm");
+    CHECK(fn == L"261207_113610_[8_09QVEGpeE][aron!][Song (MV)][2m31s][opus][48k][128].webm");
+
+    int wait_s = 0;
+    CHECK(parse_ytdlp_sleep_line("[download] Sleeping 5.00 seconds as required by the site...", wait_s));
+    CHECK(wait_s == 5);
+
+    double pct = 0.0;
+    std::string eta;
+    CHECK(parse_ytdlp_progress_line("[download]  15.2% of    3.28MiB at   20.22MiB/s ETA 00:02", pct, eta));
+    CHECK(pct > 15.1 && pct < 15.3);
+    CHECK(eta == "00:02");
+    CHECK(parse_ytdlp_progress_line("[download]   0.0% of    3.28MiB at  Unknown B/s ETA Unknown", pct, eta));
+    CHECK(eta == "--:--");
+
+    // JSON parsing (single + playlist with unicode escape)
+    std::vector<YoutubeTrackMeta> entries;
+    std::string pl_title;
+    const char* single_json =
+        R"({"id":"8_09QVEGpeE","title":"Macram\u00e9 \u30c6\u30b9\u30c8","uploader":"aron!","upload_date":"20260508","duration":216})";
+    CHECK(parse_ytdlp_flat_json(single_json, entries, &pl_title));
+    CHECK(entries.size() == 1);
+    CHECK(entries[0].video_id == "8_09QVEGpeE");
+    CHECK(entries[0].uploader == "aron!");
+    CHECK(entries[0].upload_date == "20260508");
+    CHECK(entries[0].duration_sec == 216.0);
+
+    const char* pl_json =
+        R"({"title":"My Playlist","entries":[{"id":"aaaaaaaaaaa","title":"Track 1","channel":"Ch1","duration":120},{"id":"bbbbbbbbbbb","title":"Track 2","uploader":"Up2","duration":245}]})";
+    CHECK(parse_ytdlp_flat_json(pl_json, entries, &pl_title));
+    CHECK(pl_title == "My Playlist");
+    CHECK(entries.size() == 2);
+    CHECK(entries[0].video_id == "aaaaaaaaaaa");
+    CHECK(entries[0].uploader == "Ch1");
+    CHECK(entries[1].video_id == "bbbbbbbbbbb");
+    CHECK(entries[1].duration_sec == 245.0);
+
+    // Cache lookup test
+    std::wstring yt_dir = join_path_w(tmp_dir, L"yt_cache");
+    ensure_directory_exists(yt_dir);
+    std::wstring part_file = join_path_w(yt_dir, L"261207_113610_[8_09QVEGpeE].webm.part");
+    HANDLE hPart = CreateFileW(part_file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hPart != INVALID_HANDLE_VALUE) CloseHandle(hPart);
+    CHECK(find_cached_youtube_audio(yt_dir, "8_09QVEGpeE").empty());
+
+    // Staging & un-renamed intermediate files must be ignored
+    std::wstring stage_file = join_path_w(yt_dir, L".staging_261207_141512_8_09QVEGpeE.webm");
+    HANDLE hStage = CreateFileW(stage_file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hStage != INVALID_HANDLE_VALUE) CloseHandle(hStage);
+    std::wstring inter_file = join_path_w(yt_dir, L"261207_141512_[8_09QVEGpeE].webm");
+    HANDLE hInter = CreateFileW(inter_file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hInter != INVALID_HANDLE_VALUE) CloseHandle(hInter);
+    CHECK(find_cached_youtube_audio(yt_dir, "8_09QVEGpeE").empty());
+
+    std::wstring real_file = join_path_w(yt_dir, fn);
+    HANDLE hReal = CreateFileW(real_file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hReal != INVALID_HANDLE_VALUE) CloseHandle(hReal);
+    CHECK(find_cached_youtube_audio(yt_dir, "8_09QVEGpeE") == real_file);
+
+    // Query placeholder URL & 100% completed progress line tests
+    std::string q_url = make_yt_query_placeholder_url("q_42");
+    CHECK(is_yt_scheme_url(q_url));
+    CHECK(is_yt_query_placeholder_url(q_url));
+    CHECK(extract_yt_query_token(q_url) == "q_42");
+    CHECK(extract_video_id(q_url).empty());
+    CHECK(!is_yt_query_placeholder_url("yt+https://www.youtube.com/watch?v=8_09QVEGpeE"));
+
+    double pct100 = 0.0;
+    std::string eta100;
+    CHECK(parse_ytdlp_progress_line("[download] 100% of    3.28MiB in 00:00:00 at 44.37MiB/s", pct100, eta100));
+    CHECK(pct100 >= 99.9);
+    CHECK(eta100 == "00:00");
+
+    // read_wav_duration_seconds & read_wav_all_samples_float test using a 0.5s 48kHz 2ch 24-bit WAV
+    std::wstring dur_wav = join_path_w(tmp_dir, L"dur_probe.wav");
+    {
+        Pcm24WavWriter w;
+        CHECK(w.open(dur_wav, 48000, 2));
+        std::vector<float> samples(24000 * 2, 0.0f);
+        samples[0] = 0.5f;
+        samples[1] = -0.25f;
+        CHECK(w.write_samples(samples.data(), samples.size()));
+        CHECK(w.finalize());
+    }
+    double measured_dur = 0.0;
+    CHECK(read_wav_duration_seconds(dur_wav, measured_dur));
+    CHECK(measured_dur > 0.49 && measured_dur < 0.51);
+
+    std::vector<float> loaded_samples;
+    uint32_t loaded_srate = 0, loaded_ch = 0, loaded_mask = 0;
+    CHECK(read_wav_all_samples_float(dur_wav, loaded_samples, loaded_srate, loaded_ch, loaded_mask));
+    CHECK(loaded_srate == 48000);
+    CHECK(loaded_ch == 2);
+    CHECK(loaded_samples.size() == 24000 * 2);
+    CHECK(std::fabs(loaded_samples[0] - 0.5f) < 1e-5f);
+    CHECK(std::fabs(loaded_samples[1] - (-0.25f)) < 1e-5f);
+}
+
 } // namespace
 
 int wmain() {
@@ -431,6 +560,7 @@ int wmain() {
     test_pcm24_wav_writer(tmp_dir);
     test_ffmpeg_renderer(repo_root, tmp_dir);
     test_playsound_runner_lifecycle();
+    test_youtube_utils(tmp_dir);
     test_built_dlls(repo_root);
 
     // Clean up temporary test files

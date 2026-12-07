@@ -13,9 +13,18 @@ struct FfmpegRenderRequest {
     bool is_loop_format = false; // .spc / .vgm / .vgz -> default 60s when duration_sec <= 0
 };
 
-bool delete_file_with_retry(const std::wstring& path, int max_attempts = 12, DWORD sleep_ms = 20);
+inline constexpr double kYoutubeEarlyPlaySec = 20.0;
+
+bool delete_file_with_retry(const std::wstring& path, int max_attempts = 40, DWORD sleep_ms = 25);
 bool ensure_directory_exists(const std::wstring& dir_path);
 bool has_loop_audio_extension(const std::wstring& path);
+bool read_wav_duration_seconds(const std::wstring& wav_path, double& out_seconds);
+bool read_wav_all_samples_float(
+    const std::wstring& wav_path,
+    std::vector<float>& out_samples,
+    uint32_t& out_sample_rate,
+    uint32_t& out_channels,
+    uint32_t& out_channel_mask);
 std::wstring quote_win32_arg(const std::wstring& arg);
 std::wstring build_ffmpeg_command_line(const FfmpegRenderRequest& req);
 
@@ -74,7 +83,7 @@ private:
 void refresh_cached_dsp_config_main_thread();
 void update_cached_dsp_config(const dsp_chain_config& cfg);
 
-// Renders a foobar2000 track (from seek_offset_sec to track end) into output_wav_path (pcm_s24le).
+// Renders a foobar2000 track (from seek_offset_sec to track end, or 20s head for uncached YouTube) into output_wav_path (pcm_s24le).
 bool render_track_to_wav(
     const metadb_handle_ptr& track,
     double seek_offset_sec,
@@ -83,7 +92,8 @@ bool render_track_to_wav(
     const std::wstring& output_wav_path,
     std::atomic<bool>& cancel_flag,
     double* out_rendered_duration_sec = nullptr,
-    std::wstring* out_error = nullptr);
+    std::wstring* out_error = nullptr,
+    bool* out_is_partial_head = nullptr);
 #endif
 
 } // namespace fb2k_playsound

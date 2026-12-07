@@ -208,7 +208,7 @@ void PlaysoundRunner::stop() {
         // Restore normal scheduling right before termination so IDLE/background APC rundown cannot stall
         SetPriorityClass(proc_to_kill, NORMAL_PRIORITY_CLASS);
         TerminateProcess(proc_to_kill, 0);
-        DWORD waited = WaitForSingleObject(proc_to_kill, 250);
+        DWORD waited = WaitForSingleObject(proc_to_kill, 1000);
         if (waited == WAIT_OBJECT_0) {
             CloseHandle(proc_to_kill);
         } else {

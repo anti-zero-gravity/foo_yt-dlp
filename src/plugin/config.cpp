@@ -13,6 +13,9 @@ cfg_string cfg_playsound_path(guid_cfg_playsound_path, "");
 cfg_string cfg_ffmpeg_path(guid_cfg_ffmpeg_path, "");
 cfg_string cfg_affinity_mask(guid_cfg_affinity_mask, "2");
 cfg_uint   cfg_render_mode(guid_cfg_render_mode, static_cast<t_uint32>(RenderMode::FfmpegDirect));
+cfg_string cfg_youtube_dir(guid_cfg_youtube_dir, "");
+cfg_uint   cfg_flying_overlap_ms(guid_cfg_flying_overlap_ms, 80);
+cfg_bool   cfg_auto_play_on_add(guid_cfg_auto_play_on_add, true);
 #endif
 
 std::wstring utf8_to_wide(const char* str) {
@@ -225,11 +228,14 @@ std::wstring resolve_ffmpeg_exe_path(
         }
     }
 
-    // 3. foobar2000 profile folder / fb2k-snd\tools
+    // 3. foobar2000 profile folder / fb2k-playsound\tools (and legacy fb2k-snd\tools fallback)
     if (!profile_dir.empty()) {
         std::wstring prof_tools = find_ffmpeg_recursive(
-            join_path_w(join_path_w(profile_dir, L"fb2k-snd"), L"tools"), 3);
+            join_path_w(join_path_w(profile_dir, L"fb2k-playsound"), L"tools"), 3);
         if (!prof_tools.empty()) return prof_tools;
+        std::wstring legacy_tools = find_ffmpeg_recursive(
+            join_path_w(join_path_w(profile_dir, L"fb2k-snd"), L"tools"), 3);
+        if (!legacy_tools.empty()) return legacy_tools;
     }
 
     // 4. Environment PATH (SearchPathW)
@@ -331,7 +337,7 @@ bool install_ffmpeg_interactive(
         L"Would you like to automatically download and install FFmpeg now?\n"
         L"(Tries WinGet first, or downloads official release ZIP into the plugin tools folder.)";
 
-    if (MessageBoxW(parent_wnd, prompt, L"fb2k-snd: Install FFmpeg", MB_YESNO | MB_ICONQUESTION) != IDYES) {
+    if (MessageBoxW(parent_wnd, prompt, L"fb2k-playsound: Install FFmpeg", MB_YESNO | MB_ICONQUESTION) != IDYES) {
         out_status_msg = L"FFmpeg installation cancelled by user.";
         return false;
     }
@@ -567,11 +573,15 @@ std::wstring get_effective_wav_dir_w(const char* override_utf8) {
         return get_full_path_w(dir);
     }
     std::wstring prof = get_fb2k_profile_dir_w();
-    return join_path_w(prof, L"fb2k-snd");
+    return join_path_w(prof, L"fb2k-playsound");
 }
 
 std::wstring get_target_wav_path_w(const char* override_wav_dir_utf8) {
     return join_path_w(get_effective_wav_dir_w(override_wav_dir_utf8), L"image.wav");
+}
+
+std::wstring get_next_wav_path_w(const char* override_wav_dir_utf8) {
+    return join_path_w(get_effective_wav_dir_w(override_wav_dir_utf8), L"image_next.wav");
 }
 
 std::wstring get_effective_playsound_exe_w(const char* override_utf8) {
@@ -582,6 +592,26 @@ std::wstring get_effective_playsound_exe_w(const char* override_utf8) {
 std::wstring get_effective_ffmpeg_exe_w(const char* override_utf8) {
     std::wstring raw = override_utf8 ? utf8_to_wide(override_utf8) : utf8_to_wide(cfg_ffmpeg_path.get().c_str());
     return resolve_ffmpeg_exe_path(raw, get_this_module_dir_w(), get_fb2k_profile_dir_w());
+}
+
+std::wstring get_effective_youtube_dir_w(const char* override_utf8) {
+    std::wstring raw = override_utf8 ? utf8_to_wide(override_utf8) : utf8_to_wide(cfg_youtube_dir.get().c_str());
+    std::wstring dir = expand_and_trim_path(raw);
+    if (dir.empty()) {
+        dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"fb2k-playsound"), L"youtube_cache");
+    } else {
+        dir = get_full_path_w(dir);
+    }
+    return dir;
+}
+
+std::wstring get_ytdlp_exe_path_w() {
+    return join_path_w(join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"fb2k-playsound"), L"tools"), L"yt-dlp.exe");
+}
+
+uint32_t get_effective_flying_overlap_ms() {
+    uint32_t v = static_cast<uint32_t>(cfg_flying_overlap_ms.get_value());
+    return (v > 1000u) ? 1000u : v;
 }
 
 RenderMode get_effective_render_mode() {

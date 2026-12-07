@@ -1,0 +1,1607 @@
+#include "stdafx.h"
+#include "youtube_manager.h"
+#include "config.h"
+#include "playsound_runner.h"
+#include "wav_renderer.h"
+
+#include <urlmon.h>
+#include <SDK/playlist.h>
+#include <SDK/playback_control.h>
+#include <SDK/metadb.h>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <sstream>
+
+namespace fb2k_playsound {
+
+namespace {
+
+constexpr wchar_t kYtdlpNightlyUrl[] =
+    L"https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp.exe";
+
+constexpr int kMaxPriorityWorkers = 3;
+
+std::string strip_cr_lf(std::string s) {
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
+    return s;
+}
+
+std::vector<std::string> split_tabs(const std::string& line) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (true) {
+        size_t pos = line.find('\t', start);
+        if (pos == std::string::npos) {
+            parts.push_back(line.substr(start));
+            break;
+        }
+        parts.push_back(line.substr(start, pos - start));
+        start = pos + 1;
+    }
+    return parts;
+}
+
+std::string read_first_nonempty_line_utf8(const std::wstring& path) {
+    HANDLE hFile = CreateFileW(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return {};
+
+    std::string content;
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(hFile, buf, sizeof(buf), &n, nullptr) && n > 0) {
+        content.append(buf, n);
+        if (content.size() > 65536) break;
+    }
+    CloseHandle(hFile);
+
+    std::istringstream iss(content);
+    std::string line;
+    while (std::getline(iss, line)) {
+        line = strip_cr_lf(std::move(line));
+        if (!line.empty()) return line;
+    }
+    return {};
+}
+
+} // namespace
+
+YoutubeManager& YoutubeManager::instance() {
+    static YoutubeManager s_instance;
+    return s_instance;
+}
+
+void YoutubeManager::on_partial_threshold_reached(
+    const std::string& video_id,
+    const std::wstring& part_path,
+    double reached_seconds) {
+    // Phase B hook point for 40s split-playback (intentionally no-op in Phase A)
+    (void)video_id;
+    (void)part_path;
+    (void)reached_seconds;
+}
+
+void YoutubeManager::cleanup_temp_head_wavs() {
+    std::wstring cache_dir = get_effective_youtube_dir_w();
+    if (cache_dir.empty()) return;
+    std::wstring pattern = join_path_w(cache_dir, L".head20_*.wav");
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            std::wstring full = join_path_w(cache_dir, fd.cFileName);
+            DeleteFileW(full.c_str());
+        }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+}
+
+void YoutubeManager::on_init_main_thread() {
+    m_shutting_down.store(false, std::memory_order_release);
+    cleanup_temp_head_wavs();
+    start_ytdlp_maintenance_async();
+    restore_pending_items_main_thread();
+}
+
+void YoutubeManager::shutdown() {
+    m_shutting_down.store(true, std::memory_order_release);
+    m_cv.notify_all();
+    terminate_all_active_processes();
+
+    std::vector<std::thread> to_join;
+    {
+        std::lock_guard<std::mutex> lk(m_threads_mutex);
+        to_join.swap(m_threads);
+    }
+    for (auto& t : to_join) {
+        if (t.joinable()) {
+            if (t.get_id() == std::this_thread::get_id()) {
+                t.detach();
+            } else {
+                t.join();
+            }
+        }
+    }
+    cleanup_temp_head_wavs();
+}
+
+void YoutubeManager::track_active_process(HANDLE hProc) {
+    HANDLE dup = nullptr;
+    if (DuplicateHandle(
+            GetCurrentProcess(), hProc, GetCurrentProcess(), &dup,
+            PROCESS_TERMINATE | SYNCHRONIZE, FALSE, 0)) {
+        std::lock_guard<std::mutex> lk(m_procs_mutex);
+        m_active_procs.push_back(dup);
+    }
+}
+
+void YoutubeManager::untrack_active_process(HANDLE hProc) {
+    DWORD pid = GetProcessId(hProc);
+    std::lock_guard<std::mutex> lk(m_procs_mutex);
+    for (auto it = m_active_procs.begin(); it != m_active_procs.end(); ) {
+        if (GetProcessId(*it) == pid) {
+            CloseHandle(*it);
+            it = m_active_procs.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void YoutubeManager::terminate_all_active_processes() {
+    std::vector<HANDLE> procs;
+    {
+        std::lock_guard<std::mutex> lk(m_procs_mutex);
+        procs.swap(m_active_procs);
+    }
+    for (HANDLE h : procs) {
+        TerminateProcess(h, 1);
+        WaitForSingleObject(h, 1500);
+        CloseHandle(h);
+    }
+}
+
+bool YoutubeManager::run_ytdlp_capture(
+    const std::wstring& ytdlp_exe,
+    const std::wstring& args,
+    std::function<void(const std::string& line)> on_line,
+    std::string* out_all_stdout,
+    std::atomic<bool>* cancel_flag,
+    DWORD* out_exit_code) {
+
+    if (out_exit_code) *out_exit_code = 1;
+    if (out_all_stdout) out_all_stdout->clear();
+    if (ytdlp_exe.empty() || !file_exists_w(ytdlp_exe)) return false;
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE hReadPipe = nullptr;
+    HANDLE hWritePipe = nullptr;
+    if (!CreatePipe(&hReadPipe, &hWritePipe, &sa, 0)) {
+        return false;
+    }
+    SetHandleInformation(hReadPipe, HANDLE_FLAG_INHERIT, 0);
+
+    // Strictly restrict handle inheritance to ONLY hWritePipe via PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+    SIZE_T attr_size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+    std::vector<uint8_t> attr_buf(attr_size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+    bool attr_ok = InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size) != FALSE;
+    HANDLE inherit_handles[1] = { hWritePipe };
+    if (attr_ok) {
+        attr_ok = UpdateProcThreadAttribute(
+            attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inherit_handles, sizeof(inherit_handles), nullptr, nullptr) != FALSE;
+    }
+
+    if (!attr_ok) {
+        DeleteProcThreadAttributeList(attr_list);
+        CloseHandle(hReadPipe);
+        CloseHandle(hWritePipe);
+        return false;
+    }
+
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+    si.StartupInfo.wShowWindow = SW_HIDE;
+    si.StartupInfo.hStdInput = nullptr;
+    si.StartupInfo.hStdOutput = hWritePipe;
+    si.StartupInfo.hStdError = hWritePipe;
+    si.lpAttributeList = attr_list;
+
+    std::wstring cmd = quote_win32_arg(ytdlp_exe) + L" " + args;
+    std::wstring mutable_cmd = cmd;
+    std::wstring work_dir = get_parent_dir_w(ytdlp_exe);
+
+    PROCESS_INFORMATION pi{};
+    BOOL created = CreateProcessW(
+        ytdlp_exe.c_str(),
+        mutable_cmd.data(),
+        nullptr,
+        nullptr,
+        TRUE,
+        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+        nullptr,
+        work_dir.empty() ? nullptr : work_dir.c_str(),
+        &si.StartupInfo,
+        &pi);
+
+    DeleteProcThreadAttributeList(attr_list);
+    CloseHandle(hWritePipe);
+
+    if (!created) {
+        CloseHandle(hReadPipe);
+        return false;
+    }
+
+    CloseHandle(pi.hThread);
+    PlaysoundRunner::assign_to_kill_on_close_job(pi.hProcess);
+    track_active_process(pi.hProcess);
+
+    std::thread reader([hReadPipe, on_line = std::move(on_line), out_all_stdout]() {
+        char buf[4096];
+        std::string pending;
+        DWORD n = 0;
+        while (ReadFile(hReadPipe, buf, sizeof(buf), &n, nullptr) && n > 0) {
+            if (out_all_stdout) {
+                out_all_stdout->append(buf, n);
+            }
+            if (on_line) {
+                for (DWORD i = 0; i < n; ++i) {
+                    char c = buf[i];
+                    if (c == '\r' || c == '\n') {
+                        if (!pending.empty()) {
+                            on_line(pending);
+                            pending.clear();
+                        }
+                    } else {
+                        pending.push_back(c);
+                    }
+                }
+            }
+        }
+        if (on_line && !pending.empty()) {
+            on_line(pending);
+        }
+    });
+
+    bool cancelled = false;
+    for (;;) {
+        if (m_shutting_down.load(std::memory_order_acquire) ||
+            (cancel_flag && cancel_flag->load(std::memory_order_acquire))) {
+            cancelled = true;
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1500);
+            break;
+        }
+        DWORD w = WaitForSingleObject(pi.hProcess, 30);
+        if (w == WAIT_OBJECT_0) break;
+    }
+
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    untrack_active_process(pi.hProcess);
+    CloseHandle(pi.hProcess);
+
+    if (reader.joinable()) reader.join();
+    CloseHandle(hReadPipe);
+
+    if (out_exit_code) *out_exit_code = code;
+    return !cancelled && (code == 0);
+}
+
+void YoutubeManager::start_ytdlp_maintenance_async() {
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        if (m_ytdlp_maint_started) return;
+        m_ytdlp_maint_started = true;
+    }
+
+    std::wstring ytdlp_exe = get_ytdlp_exe_path_w();
+    std::lock_guard<std::mutex> tlk(m_threads_mutex);
+    m_threads.emplace_back([this, ytdlp_exe]() {
+        std::wstring tools_dir = get_parent_dir_w(ytdlp_exe);
+        ensure_directory_exists(tools_dir);
+
+        if (!file_exists_w(ytdlp_exe)) {
+            FB2K_console_formatter() << "fb2k-playsound: Downloading yt-dlp.exe (nightly)...";
+            std::wstring tmp_exe = ytdlp_exe + L".downloading";
+            DeleteFileW(tmp_exe.c_str());
+            HRESULT hr = URLDownloadToFileW(nullptr, kYtdlpNightlyUrl, tmp_exe.c_str(), 0, nullptr);
+            if (SUCCEEDED(hr) && file_exists_w(tmp_exe)) {
+                MoveFileExW(tmp_exe.c_str(), ytdlp_exe.c_str(), MOVEFILE_REPLACE_EXISTING);
+                FB2K_console_formatter() << "fb2k-playsound: yt-dlp.exe (nightly) ready at "
+                                         << wide_to_utf8(ytdlp_exe).c_str();
+            } else {
+                DeleteFileW(tmp_exe.c_str());
+                FB2K_console_formatter() << "fb2k-playsound: Failed to download yt-dlp.exe (HRESULT=0x"
+                                         << pfc::format_hex(static_cast<uint32_t>(hr)) << ").";
+            }
+        } else if (!m_shutting_down.load(std::memory_order_acquire)) {
+            std::string last_line;
+            DWORD code = 0;
+            run_ytdlp_capture(
+                ytdlp_exe,
+                L"-U --update-to nightly",
+                [&last_line](const std::string& ln) {
+                    if (!ln.empty()) last_line = ln;
+                },
+                nullptr,
+                nullptr,
+                &code);
+            if (!m_shutting_down.load(std::memory_order_acquire)) {
+                FB2K_console_formatter() << "fb2k-playsound: yt-dlp nightly check (code="
+                                         << static_cast<uint32_t>(code) << "): "
+                                         << (last_line.empty() ? "done" : last_line.c_str());
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            m_ytdlp_maint_done = true;
+        }
+        m_cv.notify_all();
+    });
+}
+
+bool YoutubeManager::ensure_ytdlp_ready(
+    std::wstring& out_ytdlp_exe,
+    std::atomic<bool>* cancel_flag,
+    std::string* out_error) {
+
+    out_ytdlp_exe = get_ytdlp_exe_path_w();
+
+    // Wait for initial download / startup update to finish (interruptible every 100ms)
+    std::unique_lock<std::mutex> lk(m_mutex);
+    while (!m_ytdlp_maint_done) {
+        if (m_shutting_down.load(std::memory_order_acquire) ||
+            (cancel_flag && cancel_flag->load(std::memory_order_acquire))) {
+            if (out_error) *out_error = "Cancelled while waiting for yt-dlp maintenance.";
+            return false;
+        }
+        m_cv.wait_for(lk, std::chrono::milliseconds(100));
+    }
+    lk.unlock();
+
+    if (!file_exists_w(out_ytdlp_exe)) {
+        if (out_error) *out_error = "yt-dlp.exe not found at " + wide_to_utf8(out_ytdlp_exe);
+        return false;
+    }
+    return true;
+}
+
+bool YoutubeManager::expand_url(
+    const std::string& raw_url,
+    std::vector<YoutubeTrackMeta>& out_entries,
+    std::string* out_playlist_title,
+    std::atomic<bool>* cancel_flag,
+    std::string* out_error) {
+
+    out_entries.clear();
+    if (out_playlist_title) out_playlist_title->clear();
+
+    std::string clean_url = strip_yt_scheme(raw_url);
+    if (!is_youtube_url(clean_url)) {
+        if (out_error) *out_error = "Not a YouTube URL.";
+        return false;
+    }
+
+    std::wstring ytdlp_exe;
+    if (!ensure_ytdlp_ready(ytdlp_exe, cancel_flag, out_error)) {
+        return false;
+    }
+
+    const bool playlist_only = is_youtube_playlist_only_url(clean_url);
+    std::wstring args = L"-J --flat-playlist --no-warnings ";
+    if (!playlist_only) {
+        args += L"--no-playlist ";
+    }
+    args += quote_win32_arg(utf8_to_wide(clean_url));
+
+    std::string stdout_json;
+    DWORD exit_code = 1;
+    bool ok = run_ytdlp_capture(ytdlp_exe, args, nullptr, &stdout_json, cancel_flag, &exit_code);
+    if (!ok || stdout_json.empty()) {
+        // Fallback: if single video URL has valid ID, still construct minimal entry
+        if (!playlist_only) {
+            std::string vid = extract_video_id(clean_url);
+            if (!vid.empty()) {
+                YoutubeTrackMeta fallback;
+                fallback.video_id = vid;
+                fallback.watch_url = make_watch_url(vid);
+                fallback.title = vid;
+                out_entries.push_back(std::move(fallback));
+                return true;
+            }
+        }
+        if (out_error) *out_error = "yt-dlp metadata expansion failed (exit=" + std::to_string(exit_code) + ").";
+        return false;
+    }
+
+    if (!parse_ytdlp_flat_json(stdout_json, out_entries, out_playlist_title)) {
+        if (out_error) *out_error = "Failed to parse yt-dlp JSON output.";
+        return false;
+    }
+    return true;
+}
+
+bool YoutubeManager::ensure_ytdlp_exe_ready(
+    std::wstring& out_ytdlp_exe,
+    std::atomic<bool>* cancel_flag,
+    std::string* out_error) {
+    return ensure_ytdlp_ready(out_ytdlp_exe, cancel_flag, out_error);
+}
+
+bool YoutubeManager::try_get_cached_local_file(const std::string& video_id, std::wstring& out_local_path) {
+    out_local_path.clear();
+    if (video_id.empty()) return false;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        auto it = m_entries.find(video_id);
+        if (it != m_entries.end() && it->second.state == YoutubeDownloadState::Done &&
+            !it->second.local_path.empty() && file_exists_w(it->second.local_path)) {
+            out_local_path = it->second.local_path;
+            return true;
+        }
+    }
+    const std::wstring cache_dir = get_effective_youtube_dir_w();
+    std::wstring disk = find_cached_youtube_audio(cache_dir, video_id);
+    if (!disk.empty() && file_exists_w(disk)) {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        auto& rec = m_entries[video_id];
+        if (rec.meta.video_id.empty()) {
+            rec.meta.video_id = video_id;
+            rec.meta.watch_url = make_watch_url(video_id);
+        }
+        rec.state = YoutubeDownloadState::Done;
+        rec.local_path = disk;
+        rec.in_progress = false;
+        out_local_path = disk;
+        return true;
+    }
+    return false;
+}
+
+void YoutubeManager::acquire_early_stream_slot(const std::string& video_id) {
+    if (video_id.empty()) return;
+    bool notify = false;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        m_streaming_ids.insert(video_id);
+        auto& rec = m_entries[video_id];
+        if (rec.meta.video_id.empty()) {
+            rec.meta.video_id = video_id;
+            rec.meta.watch_url = make_watch_url(video_id);
+        }
+        if (rec.state == YoutubeDownloadState::Querying || rec.state == YoutubeDownloadState::Queued) {
+            rec.state = YoutubeDownloadState::Preparing;
+            notify = true;
+        }
+    }
+    if (notify) {
+        push_live_info_hint_async(video_id);
+    }
+}
+
+void YoutubeManager::release_early_stream_slot(const std::string& video_id, bool prioritize_full_download) {
+    if (video_id.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        m_streaming_ids.erase(video_id);
+        if (prioritize_full_download && !m_shutting_down.load(std::memory_order_acquire)) {
+            auto& rec = m_entries[video_id];
+            if (rec.meta.video_id.empty()) {
+                rec.meta.video_id = video_id;
+                rec.meta.watch_url = make_watch_url(video_id);
+            }
+            if (!rec.in_progress && rec.state != YoutubeDownloadState::Done) {
+                auto it = std::find(m_queue.begin(), m_queue.end(), video_id);
+                if (it != m_queue.end()) m_queue.erase(it);
+                m_queue.push_front(video_id);
+                launch_worker_if_needed_locked(true);
+            }
+        }
+    }
+    m_cv.notify_all();
+}
+
+std::wstring YoutubeManager::register_and_enqueue(
+    const YoutubeTrackMeta& meta,
+    bool high_priority,
+    bool start_worker) {
+    if (meta.video_id.empty()) return {};
+
+    const std::wstring cache_dir = get_effective_youtube_dir_w();
+    ensure_directory_exists(cache_dir);
+    std::wstring cached = find_cached_youtube_audio(cache_dir, meta.video_id);
+
+    std::lock_guard<std::mutex> lk(m_mutex);
+    EntryRecord& rec = m_entries[meta.video_id];
+    if (rec.meta.video_id.empty()) {
+        rec.meta = meta;
+        if (rec.meta.watch_url.empty()) {
+            rec.meta.watch_url = make_watch_url(meta.video_id);
+        }
+    } else {
+        if (!meta.title.empty() && meta.title != meta.video_id) rec.meta.title = meta.title;
+        if (!meta.uploader.empty()) rec.meta.uploader = meta.uploader;
+        if (!meta.upload_date.empty()) rec.meta.upload_date = meta.upload_date;
+        if (meta.duration_sec > 0.0) rec.meta.duration_sec = meta.duration_sec;
+    }
+
+    if (!cached.empty()) {
+        rec.state = YoutubeDownloadState::Done;
+        rec.local_path = cached;
+        rec.in_progress = false;
+        m_cv.notify_all();
+        return cached;
+    }
+
+    if (rec.state == YoutubeDownloadState::Done && file_exists_w(rec.local_path)) {
+        return rec.local_path;
+    }
+
+    if (!rec.in_progress) {
+        if (m_streaming_ids.count(meta.video_id) == 0) {
+            rec.state = YoutubeDownloadState::Queued;
+        }
+        rec.error_text.clear();
+
+        auto it = std::find(m_queue.begin(), m_queue.end(), meta.video_id);
+        if (high_priority) {
+            if (it != m_queue.end()) m_queue.erase(it);
+            m_queue.push_front(meta.video_id);
+        } else if (it == m_queue.end()) {
+            m_queue.push_back(meta.video_id);
+        }
+        if (start_worker) {
+            launch_worker_if_needed_locked(high_priority);
+        }
+    }
+    m_cv.notify_all();
+    return {};
+}
+
+void YoutubeManager::start_crawler_if_needed(bool high_priority) {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    if (!m_queue.empty()) {
+        launch_worker_if_needed_locked(high_priority);
+    }
+}
+
+std::wstring YoutubeManager::ensure_registered_and_queued(
+    const std::string& video_id,
+    const std::string& watch_url) {
+
+    YoutubeTrackMeta m;
+    m.video_id = video_id;
+    m.watch_url = watch_url.empty() ? make_watch_url(video_id) : strip_yt_scheme(watch_url);
+    return register_and_enqueue(m, false, true);
+}
+
+void YoutubeManager::launch_worker_if_needed_locked(bool allow_extra_priority_worker) {
+    if (m_shutting_down.load(std::memory_order_acquire)) return;
+    const int limit = allow_extra_priority_worker ? kMaxPriorityWorkers : 1;
+    if (m_active_workers < limit) {
+        ++m_active_workers;
+        std::lock_guard<std::mutex> tlk(m_threads_mutex);
+        m_threads.emplace_back([this]() {
+            crawler_worker_proc();
+        });
+    }
+}
+
+void YoutubeManager::crawler_worker_proc() {
+    for (;;) {
+        std::string next_id;
+        {
+            std::unique_lock<std::mutex> lk(m_mutex);
+            if (m_shutting_down.load(std::memory_order_acquire) || m_queue.empty()) {
+                --m_active_workers;
+                return;
+            }
+            // Pick first queued item that is not currently held by an active early 20s stream
+            auto chosen = m_queue.end();
+            for (auto it = m_queue.begin(); it != m_queue.end(); ++it) {
+                if (m_streaming_ids.count(*it) == 0) {
+                    chosen = it;
+                    break;
+                }
+            }
+            if (chosen == m_queue.end()) {
+                --m_active_workers;
+                return;
+            }
+            next_id = std::move(*chosen);
+            m_queue.erase(chosen);
+            auto it = m_entries.find(next_id);
+            if (it == m_entries.end() || it->second.in_progress || it->second.state == YoutubeDownloadState::Done) {
+                continue;
+            }
+            it->second.in_progress = true;
+            it->second.state = YoutubeDownloadState::Preparing;
+            it->second.eta_text.clear();
+            it->second.wait_seconds = 0;
+        }
+
+        run_download_for_id(next_id);
+    }
+}
+
+void YoutubeManager::run_download_for_id(const std::string& video_id) {
+    YoutubeTrackMeta meta;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        auto it = m_entries.find(video_id);
+        if (it == m_entries.end()) return;
+        meta = it->second.meta;
+    }
+
+    const std::wstring cache_dir = get_effective_youtube_dir_w();
+    ensure_directory_exists(cache_dir);
+
+    // Check cache again before running yt-dlp
+    std::wstring existing = find_cached_youtube_audio(cache_dir, video_id);
+    if (!existing.empty()) {
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            auto& rec = m_entries[video_id];
+            rec.state = YoutubeDownloadState::Done;
+            rec.local_path = existing;
+            rec.in_progress = false;
+        }
+        m_cv.notify_all();
+        replace_playlist_items_async(video_id, existing);
+        return;
+    }
+
+    std::wstring ytdlp_exe;
+    std::string ready_err;
+    if (!ensure_ytdlp_ready(ytdlp_exe, nullptr, &ready_err)) {
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            auto& rec = m_entries[video_id];
+            rec.state = YoutubeDownloadState::Error;
+            rec.error_text = ready_err;
+            rec.in_progress = false;
+        }
+        m_cv.notify_all();
+        push_live_info_hint_async(video_id);
+        return;
+    }
+
+    const std::wstring ts = format_local_timestamp_yymmdd_hhmmss();
+    const std::wstring done_txt = join_path_w(cache_dir, L"." + utf8_to_wide(video_id) + L".done.txt");
+    const std::wstring meta_txt = join_path_w(cache_dir, L"." + utf8_to_wide(video_id) + L".meta.txt");
+    DeleteFileW(done_txt.c_str());
+    DeleteFileW(meta_txt.c_str());
+
+    // Use dot-prefixed staging template so find_cached_youtube_audio never picks up un-renamed files
+    const std::wstring out_tpl = join_path_w(cache_dir, L".staging_" + ts + L"_" + utf8_to_wide(video_id) + L".%(ext)s");
+    const std::wstring ffmpeg_exe = get_effective_ffmpeg_exe_w();
+    const std::wstring ffmpeg_dir = ffmpeg_exe.empty() ? std::wstring() : get_parent_dir_w(ffmpeg_exe);
+
+    if (ffmpeg_dir.empty()) {
+        bool log_now = false;
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            if (!m_logged_no_ffmpeg_once) {
+                m_logged_no_ffmpeg_once = true;
+                log_now = true;
+            }
+        }
+        if (log_now) {
+            FB2K_console_formatter() << "fb2k-playsound: ffmpeg.exe not found; YouTube metadata embedding will be skipped.";
+        }
+    }
+
+    std::wstring args = L"-f bestaudio --no-playlist --newline --add-metadata --parse-metadata \"uploader:%(album)s\" ";
+    if (!ffmpeg_dir.empty()) {
+        args += L"--ffmpeg-location " + quote_win32_arg(ffmpeg_dir) + L" ";
+    }
+    args += L"--print-to-file ";
+    args += quote_win32_arg(L"before_dl:%(title)s\t%(uploader)s\t%(upload_date)s\t%(duration)s");
+    args += L" " + quote_win32_arg(meta_txt) + L" ";
+    args += L"--print-to-file ";
+    args += quote_win32_arg(L"after_move:%(filepath)s\t%(acodec)s\t%(asr)s\t%(abr)s\t%(ext)s\t%(duration)s\t%(uploader)s\t%(title)s");
+    args += L" " + quote_win32_arg(done_txt);
+    args += L" -o " + quote_win32_arg(out_tpl);
+    args += L" " + quote_win32_arg(utf8_to_wide(meta.watch_url));
+
+    push_live_info_hint_async(video_id);
+
+    bool loaded_before_dl_meta = false;
+    auto try_refresh_before_dl_meta = [&]() {
+        if (loaded_before_dl_meta) return;
+        std::string mline = read_first_nonempty_line_utf8(meta_txt);
+        if (mline.empty()) return;
+        loaded_before_dl_meta = true;
+        auto parts = split_tabs(mline);
+        std::lock_guard<std::mutex> lk(m_mutex);
+        auto it = m_entries.find(video_id);
+        if (it != m_entries.end()) {
+            if (parts.size() > 0 && !parts[0].empty() && parts[0] != "NA") it->second.meta.title = parts[0];
+            if (parts.size() > 1 && !parts[1].empty() && parts[1] != "NA") it->second.meta.uploader = parts[1];
+            if (parts.size() > 2 && !parts[2].empty() && parts[2] != "NA") it->second.meta.upload_date = parts[2];
+            if (parts.size() > 3 && !parts[3].empty() && parts[3] != "NA") {
+                double d = std::strtod(parts[3].c_str(), nullptr);
+                if (d > 0.0) it->second.meta.duration_sec = d;
+            }
+        }
+    };
+
+    std::atomic<bool> sleep_stop{false};
+    std::thread sleep_ticker;
+    auto stop_sleep_ticker = [&]() {
+        sleep_stop.store(true, std::memory_order_release);
+        if (sleep_ticker.joinable()) sleep_ticker.join();
+    };
+
+    auto last_hint_tp = std::chrono::steady_clock::now() - std::chrono::seconds(2);
+    DWORD exit_code = 1;
+    bool ok = run_ytdlp_capture(
+        ytdlp_exe,
+        args,
+        [&](const std::string& line) {
+            try_refresh_before_dl_meta();
+
+            int wait_s = 0;
+            if (parse_ytdlp_sleep_line(line, wait_s)) {
+                stop_sleep_ticker();
+                sleep_stop.store(false, std::memory_order_release);
+                sleep_ticker = std::thread([this, video_id, wait_s, &sleep_stop]() {
+                    for (int cur = wait_s; cur >= 1; --cur) {
+                        if (sleep_stop.load(std::memory_order_acquire) ||
+                            m_shutting_down.load(std::memory_order_acquire)) {
+                            return;
+                        }
+                        {
+                            std::lock_guard<std::mutex> lk(m_mutex);
+                            auto it = m_entries.find(video_id);
+                            if (it != m_entries.end()) {
+                                it->second.state = YoutubeDownloadState::Sleeping;
+                                it->second.wait_seconds = cur;
+                            }
+                        }
+                        push_live_info_hint_async(video_id);
+                        for (int step = 0; step < 10; ++step) {
+                            if (sleep_stop.load(std::memory_order_acquire) ||
+                                m_shutting_down.load(std::memory_order_acquire)) {
+                                return;
+                            }
+                            Sleep(100);
+                        }
+                    }
+                });
+                return;
+            }
+
+            double pct = 0.0;
+            std::string eta;
+            if (parse_ytdlp_progress_line(line, pct, eta)) {
+                stop_sleep_ticker();
+                auto now_tp = std::chrono::steady_clock::now();
+                bool state_changed = false;
+                bool eta_changed = false;
+                {
+                    std::lock_guard<std::mutex> lk(m_mutex);
+                    auto it = m_entries.find(video_id);
+                    if (it != m_entries.end()) {
+                        state_changed = (it->second.state != YoutubeDownloadState::Downloading);
+                        eta_changed = (it->second.eta_text != eta);
+                        it->second.state = YoutubeDownloadState::Downloading;
+                        it->second.eta_text = eta;
+                    }
+                }
+                if (state_changed || (eta_changed && (now_tp - last_hint_tp) >= std::chrono::milliseconds(200))) {
+                    last_hint_tp = now_tp;
+                    push_live_info_hint_async(video_id);
+                }
+            }
+        },
+        nullptr,
+        nullptr,
+        &exit_code);
+
+    stop_sleep_ticker();
+    DeleteFileW(meta_txt.c_str());
+
+    std::wstring final_path;
+    std::string final_title_u8;
+    std::string final_uploader_u8;
+    double final_dur_sec = 0.0;
+    if (ok) {
+        std::string done_line = read_first_nonempty_line_utf8(done_txt);
+        DeleteFileW(done_txt.c_str());
+
+        if (!done_line.empty()) {
+            auto parts = split_tabs(done_line);
+            std::wstring downloaded_path = parts.size() > 0 ? utf8_to_wide(parts[0]) : L"";
+            std::wstring acodec = parts.size() > 1 ? utf8_to_wide(parts[1]) : L"opus";
+            int asr_hz = parts.size() > 2 ? static_cast<int>(std::lround(std::strtod(parts[2].c_str(), nullptr))) : 48000;
+            int abr_kbps = parts.size() > 3 ? static_cast<int>(std::lround(std::strtod(parts[3].c_str(), nullptr))) : 128;
+            std::wstring ext = parts.size() > 4 ? utf8_to_wide(parts[4]) : L"webm";
+            int dur_sec = parts.size() > 5 ? static_cast<int>(std::lround(std::strtod(parts[5].c_str(), nullptr)))
+                                           : static_cast<int>(std::lround(meta.duration_sec));
+            std::wstring uploader = (parts.size() > 6 && !parts[6].empty() && parts[6] != "NA")
+                                        ? utf8_to_wide(parts[6])
+                                        : utf8_to_wide(meta.uploader);
+            std::wstring title = (parts.size() > 7 && !parts[7].empty() && parts[7] != "NA")
+                                     ? utf8_to_wide(parts[7])
+                                     : utf8_to_wide(meta.title);
+
+            final_title_u8 = wide_to_utf8(title);
+            final_uploader_u8 = wide_to_utf8(uploader);
+            if (dur_sec > 0) final_dur_sec = static_cast<double>(dur_sec);
+
+            if (file_exists_w(downloaded_path)) {
+                std::wstring target_name = build_youtube_cache_filename(
+                    ts, video_id, uploader, title, dur_sec, acodec, asr_hz, abr_kbps, ext);
+                std::wstring target_full = join_path_w(cache_dir, target_name);
+                bool moved = false;
+                for (int attempt = 0; attempt < 20; ++attempt) {
+                    if (MoveFileExW(downloaded_path.c_str(), target_full.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                        moved = true;
+                        break;
+                    }
+                    Sleep(25);
+                }
+                if (moved) {
+                    final_path = target_full;
+                } else {
+                    DeleteFileW(downloaded_path.c_str());
+                }
+            }
+        }
+
+        if (final_path.empty()) {
+            final_path = find_cached_youtube_audio(cache_dir, video_id);
+        }
+    } else {
+        DeleteFileW(done_txt.c_str());
+    }
+
+    if (!final_path.empty() && file_exists_w(final_path)) {
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            auto& rec = m_entries[video_id];
+            if (!final_title_u8.empty()) rec.meta.title = final_title_u8;
+            if (!final_uploader_u8.empty()) rec.meta.uploader = final_uploader_u8;
+            if (final_dur_sec > 0.0) rec.meta.duration_sec = final_dur_sec;
+            rec.state = YoutubeDownloadState::Done;
+            rec.local_path = final_path;
+            rec.in_progress = false;
+        }
+        m_cv.notify_all();
+        push_live_info_hint_async(video_id);
+        replace_playlist_items_async(video_id, final_path);
+    } else {
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            auto& rec = m_entries[video_id];
+            rec.state = YoutubeDownloadState::Error;
+            rec.error_text = "yt-dlp failed (exit=" + std::to_string(exit_code) + ")";
+            rec.in_progress = false;
+        }
+        m_cv.notify_all();
+        push_live_info_hint_async(video_id);
+    }
+}
+
+void YoutubeManager::build_info_from_record_locked(const EntryRecord& rec, file_info& out_info) const {
+    out_info.reset();
+    if (rec.meta.duration_sec > 0.0) {
+        out_info.set_length(rec.meta.duration_sec);
+    }
+
+    std::string prefix;
+    switch (rec.state) {
+        case YoutubeDownloadState::Querying:
+            prefix = "[QUERYING] ";
+            break;
+        case YoutubeDownloadState::Queued:
+            prefix = "[QUEUE] ";
+            break;
+        case YoutubeDownloadState::Preparing:
+            prefix = "[WAIT] ";
+            break;
+        case YoutubeDownloadState::Sleeping:
+            prefix = "[WAIT" + std::to_string(rec.wait_seconds > 0 ? rec.wait_seconds : 1) + "] ";
+            break;
+        case YoutubeDownloadState::Downloading:
+            prefix = "[ETA " + (rec.eta_text.empty() ? std::string("00:00") : rec.eta_text) + "] ";
+            break;
+        case YoutubeDownloadState::Error:
+            prefix = "[ERROR] ";
+            break;
+        case YoutubeDownloadState::Done:
+            prefix.clear();
+            break;
+    }
+
+    const std::string base_title = rec.meta.title.empty()
+        ? (rec.state == YoutubeDownloadState::Querying ? std::string("Saving query...") : rec.meta.video_id)
+        : rec.meta.title;
+    out_info.meta_set("TITLE", (prefix + base_title).c_str());
+    if (!rec.meta.uploader.empty()) {
+        out_info.meta_set("ARTIST", rec.meta.uploader.c_str());
+        out_info.meta_set("ALBUM", rec.meta.uploader.c_str());
+    }
+    if (!rec.meta.upload_date.empty()) {
+        out_info.meta_set("DATE", rec.meta.upload_date.c_str());
+    }
+    const std::string watch = rec.meta.watch_url.empty() ? make_watch_url(rec.meta.video_id) : rec.meta.watch_url;
+    out_info.meta_set("COMMENT", watch.c_str());
+    out_info.meta_set("YOUTUBE_ID", rec.meta.video_id.c_str());
+    out_info.meta_set("YOUTUBE_URL", watch.c_str());
+    out_info.info_set("codec", "YouTube (yt-dlp)");
+}
+
+void YoutubeManager::fill_file_info(
+    const std::string& video_id,
+    const std::string& fallback_watch_url,
+    file_info& out_info) {
+
+    std::lock_guard<std::mutex> lk(m_mutex);
+    auto it = m_entries.find(video_id);
+    if (it != m_entries.end()) {
+        build_info_from_record_locked(it->second, out_info);
+        return;
+    }
+
+    EntryRecord tmp;
+    tmp.meta.video_id = video_id;
+    tmp.meta.watch_url = fallback_watch_url.empty() ? make_watch_url(video_id) : fallback_watch_url;
+    tmp.meta.title = video_id;
+    tmp.state = YoutubeDownloadState::Queued;
+    build_info_from_record_locked(tmp, out_info);
+}
+
+t_filestats YoutubeManager::next_hint_filestats() {
+    t_filestats s;
+    s.m_size = filesize_invalid;
+    s.m_timestamp = filetimestamp_from_system_timer() + m_hint_seq.fetch_add(1, std::memory_order_relaxed);
+    return s;
+}
+
+void YoutubeManager::push_live_info_hint_async(const std::string& video_id) {
+    if (m_shutting_down.load(std::memory_order_acquire)) return;
+
+    file_info_impl info;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        auto it = m_entries.find(video_id);
+        if (it == m_entries.end()) return;
+        build_info_from_record_locked(it->second, info);
+    }
+
+    const std::string yt_url = make_yt_scheme_watch_url(video_id);
+    const t_filestats stats = next_hint_filestats();
+    fb2k::inMainThread([video_id, yt_url, info = std::move(info), stats]() {
+        try {
+            metadb_handle_list refresh_list;
+            auto hints = metadb_hint_list_v3::create();
+
+            metadb_handle_ptr handle;
+            metadb::get()->handle_create(handle, make_playable_location(yt_url.c_str(), 0));
+            if (handle.is_valid()) {
+                hints->add_hint_forced(handle, info, stats, true);
+                refresh_list.add_item(handle);
+            }
+
+            // Also update any matching yt+ handle currently present in playlists
+            auto pm = playlist_manager::get();
+            const t_size pl_count = pm->get_playlist_count();
+            for (t_size pl = 0; pl < pl_count; ++pl) {
+                const t_size item_count = pm->playlist_get_item_count(pl);
+                for (t_size idx = 0; idx < item_count; ++idx) {
+                    metadb_handle_ptr item;
+                    if (!pm->playlist_get_item_handle(item, pl, idx) || item.is_empty()) continue;
+                    const char* p = item->get_path();
+                    if (!p || !is_yt_scheme_url(p) || is_yt_query_placeholder_url(p)) continue;
+                    if (extract_video_id(p) == video_id && item != handle) {
+                        hints->add_hint_forced(item, info, stats, true);
+                        refresh_list.add_item(item);
+                    }
+                }
+            }
+
+            hints->on_done();
+            if (refresh_list.get_count() > 0) {
+                metadb_io::get()->dispatch_refresh(refresh_list);
+            }
+        } catch (...) {
+        }
+    });
+}
+
+void YoutubeManager::replace_playlist_items_async(const std::string& video_id, const std::wstring& local_path) {
+    if (m_shutting_down.load(std::memory_order_acquire)) return;
+
+    fb2k::inMainThread([video_id, local_path]() {
+        try {
+            pfc::string8 canonical;
+            std::string native_u8 = wide_to_utf8(local_path);
+            filesystem::g_get_canonical_path(native_u8.c_str(), canonical);
+
+            metadb_handle_ptr local_handle;
+            metadb::get()->handle_create(local_handle, make_playable_location(canonical.c_str(), 0));
+            if (local_handle.is_empty()) return;
+
+            // Synchronously read local tags/length before replacing so UI & Waveform Minibar see complete info immediately
+            bool loaded_sync = false;
+            try {
+                abort_callback_dummy dummy_abort;
+                input_info_reader::ptr reader;
+                input_entry::g_open_for_info_read(reader, nullptr, canonical.c_str(), dummy_abort);
+                if (reader.is_valid()) {
+                    auto hints = metadb_hint_list_v3::create();
+                    hints->add_hint_forced_reader(canonical.c_str(), reader, dummy_abort);
+                    hints->on_done();
+                    loaded_sync = true;
+                }
+            } catch (...) {
+            }
+
+            auto pm = playlist_manager::get();
+            const t_size pl_count = pm->get_playlist_count();
+            const t_size active_pl = pm->get_active_playlist();
+            const t_size playing_pl = pm->get_playing_playlist();
+            bool replaced_any = false;
+            t_size replaced_pl = pfc_infinite;
+            t_size replaced_idx = pfc_infinite;
+
+            for (t_size pl = 0; pl < pl_count; ++pl) {
+                const t_size item_count = pm->playlist_get_item_count(pl);
+                for (t_size idx = 0; idx < item_count; ++idx) {
+                    metadb_handle_ptr item;
+                    if (!pm->playlist_get_item_handle(item, pl, idx) || item.is_empty()) continue;
+                    const char* p = item->get_path();
+                    if (!p || !is_youtube_url(p) || is_yt_query_placeholder_url(p)) continue;
+                    if (extract_video_id(p) == video_id) {
+                        const bool was_selected = pm->playlist_is_item_selected(pl, idx);
+                        const bool was_focused = (pm->playlist_get_focus_item(pl) == idx);
+                        pm->playlist_replace_item(pl, idx, local_handle);
+                        replaced_any = true;
+                        if (replaced_pl == pfc_infinite ||
+                            pl == playing_pl ||
+                            (replaced_pl != playing_pl && pl == active_pl)) {
+                            replaced_pl = pl;
+                            replaced_idx = idx;
+                        }
+
+                        // Re-trigger selection/focus notification so Waveform Minibar (mod) scans the new local file automatically
+                        if (was_selected || was_focused) {
+                            if (was_selected) {
+                                pm->playlist_set_selection_single(pl, idx, false);
+                            }
+                            if (was_focused) {
+                                pm->playlist_set_focus_item(pl, pfc_infinite);
+                            }
+                            if (was_selected) {
+                                pm->playlist_set_selection_single(pl, idx, true);
+                            }
+                            if (was_focused) {
+                                pm->playlist_set_focus_item(pl, idx);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (replaced_any) {
+                metadb_io::get()->dispatch_refresh(local_handle);
+                if (!loaded_sync) {
+                    metadb_handle_list list;
+                    list.add_item(local_handle);
+                    metadb_io_v2::get()->load_info_async(
+                        list,
+                        metadb_io::load_info_default,
+                        core_api::get_main_window(),
+                        metadb_io_v3::op_flag_no_errors | metadb_io_v3::op_flag_background,
+                        nullptr);
+                }
+
+                // If this video_id is currently playing as yt+https://..., seamlessly upgrade
+                // foobar2000's Now Playing track to the real local file without stopping playsound.exe.
+                if (replaced_pl != pfc_infinite && replaced_idx != pfc_infinite) {
+                    auto pc = playback_control::get();
+                    metadb_handle_ptr now_playing;
+                    if (pc->is_playing() && !pc->is_paused() &&
+                        pc->get_now_playing(now_playing) && now_playing.is_valid()) {
+                        const char* np_path = now_playing->get_path();
+                        if (np_path && is_youtube_url(np_path) && !is_yt_query_placeholder_url(np_path) &&
+                            extract_video_id(np_path) == video_id) {
+                            double resume_sec = 0.0;
+                            if (arm_seamless_local_track_upgrade(local_handle, &resume_sec)) {
+                                pm->playlist_execute_default_action(replaced_pl, replaced_idx);
+                                if (resume_sec > 0.05) {
+                                    pc->playback_seek(resume_sec);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (...) {
+        }
+    });
+}
+
+void YoutubeManager::restore_pending_items_main_thread() {
+    try {
+        auto pm = playlist_manager::get();
+        const t_size pl_count = pm->get_playlist_count();
+        for (t_size pl = 0; pl < pl_count; ++pl) {
+            const t_size item_count = pm->playlist_get_item_count(pl);
+            for (t_size idx = 0; idx < item_count; ++idx) {
+                metadb_handle_ptr item;
+                if (!pm->playlist_get_item_handle(item, pl, idx) || item.is_empty()) continue;
+                const char* p = item->get_path();
+                if (!p || !is_yt_scheme_url(p)) continue;
+
+                std::string vid = extract_video_id(p);
+                if (vid.empty()) continue;
+
+                YoutubeTrackMeta meta;
+                meta.video_id = vid;
+                meta.watch_url = make_watch_url(vid);
+                file_info_impl info;
+                if (item->get_info(info)) {
+                    if (const char* t = info.meta_get("TITLE", 0)) {
+                        std::string ts = t;
+                        if (ts.size() > 2 && ts[0] == '[') {
+                            size_t rb = ts.find("] ");
+                            if (rb != std::string::npos) ts.erase(0, rb + 2);
+                        }
+                        meta.title = ts;
+                    }
+                    if (const char* a = info.meta_get("ARTIST", 0)) meta.uploader = a;
+                    if (const char* d = info.meta_get("DATE", 0)) meta.upload_date = d;
+                    if (info.get_length() > 0.0) meta.duration_sec = info.get_length();
+                }
+
+                std::wstring cached = register_and_enqueue(meta, false);
+                if (!cached.empty()) {
+                    replace_playlist_items_async(vid, cached);
+                }
+            }
+        }
+    } catch (...) {
+    }
+}
+
+bool YoutubeManager::wait_for_local_file(
+    const std::string& raw_or_yt_url,
+    std::atomic<bool>& cancel_flag,
+    std::wstring& out_local_path,
+    std::wstring* out_error) {
+
+    out_local_path.clear();
+    if (out_error) out_error->clear();
+
+    std::string vid = extract_video_id(raw_or_yt_url);
+    if (vid.empty()) {
+        if (out_error) *out_error = L"Could not extract YouTube video ID from URL.";
+        return false;
+    }
+
+    YoutubeTrackMeta m;
+    m.video_id = vid;
+    m.watch_url = make_watch_url(vid);
+    std::wstring immediate = register_and_enqueue(m, true);
+    if (!immediate.empty() && file_exists_w(immediate)) {
+        out_local_path = immediate;
+        return true;
+    }
+
+    std::unique_lock<std::mutex> lk(m_mutex);
+    for (;;) {
+        if (m_shutting_down.load(std::memory_order_acquire) ||
+            cancel_flag.load(std::memory_order_acquire)) {
+            if (out_error) *out_error = L"Cancelled while waiting for YouTube download.";
+            return false;
+        }
+
+        auto it = m_entries.find(vid);
+        if (it != m_entries.end()) {
+            if (it->second.state == YoutubeDownloadState::Done && file_exists_w(it->second.local_path)) {
+                out_local_path = it->second.local_path;
+                return true;
+            }
+            if (it->second.state == YoutubeDownloadState::Error && !it->second.in_progress) {
+                if (out_error) *out_error = utf8_to_wide(it->second.error_text);
+                return false;
+            }
+        }
+
+        m_cv.wait_for(lk, std::chrono::milliseconds(100));
+    }
+}
+
+
+std::string YoutubeManager::allocate_query_token() {
+    uint64_t seq = m_query_seq.fetch_add(1, std::memory_order_relaxed);
+    return "q_" + std::to_string(seq);
+}
+
+void YoutubeManager::add_urls_to_active_playlist_async(std::vector<std::string> urls, bool insert_after_selection) {
+    if (urls.empty() || m_shutting_down.load(std::memory_order_acquire)) return;
+
+    auto run_on_main = [this, urls = std::move(urls), insert_after_selection]() {
+        try {
+            auto pm = playlist_manager::get();
+            t_size pl = pm->get_active_playlist();
+            if (pl == pfc_infinite) {
+                pl = pm->create_playlist("Default", pfc_infinite, 0);
+                pm->set_active_playlist(pl);
+            }
+
+            t_size item_count = pm->playlist_get_item_count(pl);
+            t_size insert_pos = item_count;
+            if (insert_after_selection && item_count > 0) {
+                pfc::bit_array_bittable sel_mask(item_count);
+                pm->playlist_get_selection_mask(pl, sel_mask);
+                t_size last_sel = pfc_infinite;
+                for (t_size i = 0; i < item_count; ++i) {
+                    if (sel_mask[i]) last_sel = i;
+                }
+                if (last_sel != pfc_infinite) {
+                    insert_pos = last_sel + 1;
+                }
+            }
+
+            const bool want_autoplay = cfg_auto_play_on_add.get();
+            bool autoplay_consumed = false;
+            metadb_handle_list local_to_load;
+
+            for (const std::string& raw_url : urls) {
+                if (m_shutting_down.load(std::memory_order_acquire)) return;
+
+                const bool is_playlist = is_youtube_playlist_only_url(raw_url);
+                const std::string vid = is_playlist ? std::string() : extract_video_id(raw_url);
+
+                if (!is_playlist && !vid.empty()) {
+                    // Single video URL: insert 0ms row immediately
+                    std::wstring cached;
+                    if (try_get_cached_local_file(vid, cached)) {
+                        pfc::string8 canonical;
+                        filesystem::g_get_canonical_path(wide_to_utf8(cached).c_str(), canonical);
+                        metadb_handle_ptr h;
+                        metadb::get()->handle_create(h, make_playable_location(canonical.c_str(), 0));
+                        if (h.is_valid()) {
+                            metadb_handle_list single;
+                            single.add_item(h);
+                            t_size inserted = pm->playlist_insert_items(pl, insert_pos, single, pfc::bit_array_false());
+                            local_to_load.add_item(h);
+                            if (want_autoplay && !autoplay_consumed && inserted != pfc_infinite) {
+                                autoplay_consumed = true;
+                                pm->playlist_set_selection(pl, pfc::bit_array_true(), pfc::bit_array_one(inserted));
+                                pm->playlist_set_focus_item(pl, inserted);
+                                pm->playlist_ensure_visible(pl, inserted);
+                                pm->playlist_execute_default_action(pl, inserted);
+                            }
+                            if (inserted != pfc_infinite) insert_pos = inserted + 1;
+                        }
+                        continue;
+                    }
+
+                    // Register immediately in Querying state so 0ms row shows [QUERYING] Saving query...
+                    {
+                        std::lock_guard<std::mutex> lk(m_mutex);
+                        auto& rec = m_entries[vid];
+                        if (rec.meta.video_id.empty()) {
+                            rec.meta.video_id = vid;
+                            rec.meta.watch_url = make_watch_url(vid);
+                            rec.meta.title = "Saving query... (" + vid + ")";
+                            rec.state = YoutubeDownloadState::Querying;
+                        }
+                    }
+
+                    std::string yt_url = make_yt_scheme_watch_url(vid);
+                    metadb_handle_ptr h;
+                    metadb::get()->handle_create(h, make_playable_location(yt_url.c_str(), 0));
+                    if (h.is_valid()) {
+                        file_info_impl info;
+                        fill_file_info(vid, make_watch_url(vid), info);
+                        auto hints = metadb_hint_list_v3::create();
+                        hints->add_hint_forced(h, info, next_hint_filestats(), true);
+                        hints->on_done();
+
+                        metadb_handle_list single;
+                        single.add_item(h);
+                        t_size inserted = pm->playlist_insert_items(pl, insert_pos, single, pfc::bit_array_false());
+                        if (inserted != pfc_infinite) {
+                            insert_pos = inserted + 1;
+                            if (want_autoplay && !autoplay_consumed) {
+                                // Skip -J double-invocation: jump straight into 20s early-play!
+                                autoplay_consumed = true;
+                                pm->playlist_set_selection(pl, pfc::bit_array_true(), pfc::bit_array_one(inserted));
+                                pm->playlist_set_focus_item(pl, inserted);
+                                pm->playlist_ensure_visible(pl, inserted);
+                                pm->playlist_execute_default_action(pl, inserted);
+                            } else {
+                                // Background metadata expand -> [QUEUE] <Title> -> crawler worker
+                                std::lock_guard<std::mutex> tlk(m_threads_mutex);
+                                m_threads.emplace_back([this, raw_url, vid]() {
+                                    std::vector<YoutubeTrackMeta> entries;
+                                    std::string err;
+                                    YoutubeTrackMeta meta;
+                                    meta.video_id = vid;
+                                    meta.watch_url = make_watch_url(vid);
+                                    if (expand_url(raw_url, entries, nullptr, nullptr, &err) && !entries.empty()) {
+                                        meta = entries[0];
+                                    }
+                                    std::wstring c = register_and_enqueue(meta, false, false);
+                                    if (!c.empty()) {
+                                        replace_playlist_items_async(vid, c);
+                                    } else {
+                                        push_live_info_hint_async(vid);
+                                        start_crawler_if_needed(false);
+                                    }
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    // Playlist URL: insert 0ms [QUERYING] placeholder row and expand asynchronously
+                    std::string token = allocate_query_token();
+                    std::string ph_url = make_yt_query_placeholder_url(token);
+                    metadb_handle_ptr h;
+                    metadb::get()->handle_create(h, make_playable_location(ph_url.c_str(), 0));
+                    if (h.is_valid()) {
+                        file_info_impl info;
+                        info.meta_set("TITLE", "[QUERYING] Saving query...");
+                        info.info_set("codec", "YouTube (yt-dlp)");
+                        auto hints = metadb_hint_list_v3::create();
+                        hints->add_hint_forced(h, info, next_hint_filestats(), true);
+                        hints->on_done();
+
+                        metadb_handle_list single;
+                        single.add_item(h);
+                        t_size inserted = pm->playlist_insert_items(pl, insert_pos, single, pfc::bit_array_false());
+                        if (inserted != pfc_infinite) {
+                            insert_pos = inserted + 1;
+                            const bool play_this = (want_autoplay && !autoplay_consumed);
+                            if (play_this) autoplay_consumed = true;
+                            expand_placeholder_url_async(token, raw_url, play_this);
+                        }
+                    }
+                }
+            }
+
+            if (local_to_load.get_count() > 0) {
+                metadb_io_v2::get()->load_info_async(
+                    local_to_load,
+                    metadb_io::load_info_default,
+                    core_api::get_main_window(),
+                    metadb_io_v3::op_flag_no_errors | metadb_io_v3::op_flag_background,
+                    nullptr);
+            }
+        } catch (...) {
+        }
+    };
+
+    if (core_api::is_main_thread()) {
+        run_on_main();
+    } else {
+        fb2k::inMainThread(std::move(run_on_main));
+    }
+}
+
+void YoutubeManager::expand_placeholder_url_async(
+    const std::string& query_token,
+    const std::string& raw_url,
+    bool want_autoplay) {
+
+    if (query_token.empty() || raw_url.empty() || m_shutting_down.load(std::memory_order_acquire)) return;
+
+    std::lock_guard<std::mutex> tlk(m_threads_mutex);
+    m_threads.emplace_back([this, query_token, raw_url, want_autoplay]() {
+        const std::string ph_url = make_yt_query_placeholder_url(query_token);
+        const bool is_playlist = is_youtube_playlist_only_url(raw_url);
+        const std::string direct_vid = is_playlist ? std::string() : extract_video_id(raw_url);
+
+        // Fast path for single video with Auto-play ON: skip -J and jump straight to 20s early-play
+        if (!is_playlist && !direct_vid.empty() && want_autoplay) {
+            std::wstring cached;
+            const bool has_cache = try_get_cached_local_file(direct_vid, cached);
+            if (!has_cache) {
+                std::lock_guard<std::mutex> lk(m_mutex);
+                auto& rec = m_entries[direct_vid];
+                if (rec.meta.video_id.empty()) {
+                    rec.meta.video_id = direct_vid;
+                    rec.meta.watch_url = make_watch_url(direct_vid);
+                    rec.meta.title = "Saving query... (" + direct_vid + ")";
+                    rec.state = YoutubeDownloadState::Querying;
+                }
+            }
+
+            // Wait briefly for foobar2000 playlist_loader to commit the placeholder item
+            for (int attempt = 0; attempt < 40 && !m_shutting_down.load(std::memory_order_acquire); ++attempt) {
+                std::atomic<bool> found{false};
+                std::atomic<bool> done_check{false};
+                fb2k::inMainThread([this, ph_url, direct_vid, has_cache, cached, &found, &done_check]() {
+                    try {
+                        auto pm = playlist_manager::get();
+                        const t_size pl_count = pm->get_playlist_count();
+                        for (t_size pl = 0; pl < pl_count && !found.load(); ++pl) {
+                            const t_size cnt = pm->playlist_get_item_count(pl);
+                            for (t_size idx = 0; idx < cnt; ++idx) {
+                                metadb_handle_ptr item;
+                                if (!pm->playlist_get_item_handle(item, pl, idx) || item.is_empty()) continue;
+                                const char* p = item->get_path();
+                                if (p && ph_url == p) {
+                                    metadb_handle_ptr target;
+                                    if (has_cache) {
+                                        pfc::string8 canonical;
+                                        filesystem::g_get_canonical_path(wide_to_utf8(cached).c_str(), canonical);
+                                        metadb::get()->handle_create(target, make_playable_location(canonical.c_str(), 0));
+                                    } else {
+                                        std::string yt_url = make_yt_scheme_watch_url(direct_vid);
+                                        metadb::get()->handle_create(target, make_playable_location(yt_url.c_str(), 0));
+                                        file_info_impl info;
+                                        fill_file_info(direct_vid, make_watch_url(direct_vid), info);
+                                        auto hints = metadb_hint_list_v3::create();
+                                        hints->add_hint_forced(target, info, next_hint_filestats(), true);
+                                        hints->on_done();
+                                    }
+                                    if (target.is_valid()) {
+                                        pm->playlist_replace_item(pl, idx, target);
+                                        pm->playlist_set_selection(pl, pfc::bit_array_true(), pfc::bit_array_one(idx));
+                                        pm->playlist_set_focus_item(pl, idx);
+                                        pm->playlist_ensure_visible(pl, idx);
+                                        pm->playlist_execute_default_action(pl, idx);
+                                    }
+                                    found.store(true);
+                                    break;
+                                }
+                            }
+                        }
+                    } catch (...) {
+                    }
+                    done_check.store(true);
+                });
+                while (!done_check.load() && !m_shutting_down.load(std::memory_order_acquire)) Sleep(10);
+                if (found.load()) return;
+                Sleep(50);
+            }
+            return;
+        }
+
+        // Expand playlist or non-autoplay single video via yt-dlp -J --flat-playlist
+        std::vector<YoutubeTrackMeta> entries;
+        std::string pl_title;
+        std::string err;
+        if (!expand_url(raw_url, entries, &pl_title, nullptr, &err) || entries.empty()) {
+            FB2K_console_formatter() << "fb2k-playsound: Failed to expand YouTube URL ("
+                                     << raw_url.c_str() << "): " << err.c_str();
+            fb2k::inMainThread([this, ph_url]() {
+                try {
+                    metadb_handle_ptr h;
+                    metadb::get()->handle_create(h, make_playable_location(ph_url.c_str(), 0));
+                    if (h.is_valid()) {
+                        file_info_impl info;
+                        info.meta_set("TITLE", "[ERROR] Failed to expand YouTube query");
+                        auto hints = metadb_hint_list_v3::create();
+                        hints->add_hint_forced(h, info, next_hint_filestats(), true);
+                        hints->on_done();
+                        metadb_io::get()->dispatch_refresh(h);
+                    }
+                } catch (...) {
+                }
+            });
+            return;
+        }
+
+        struct PreparedItem {
+            std::wstring cached_local;
+            YoutubeTrackMeta meta;
+        };
+        std::vector<PreparedItem> prepared;
+        prepared.reserve(entries.size());
+
+        // Register all items as Queued WITHOUT starting crawler yet so playlist shows [QUEUE] cleanly first
+        for (const auto& e : entries) {
+            std::wstring cached = register_and_enqueue(e, false, false);
+            prepared.push_back(PreparedItem{ cached, e });
+        }
+
+        fb2k::inMainThread([this, ph_url, prepared = std::move(prepared), want_autoplay]() {
+            try {
+                auto pm = playlist_manager::get();
+                t_size target_pl = pfc_infinite;
+                t_size target_idx = pfc_infinite;
+
+                const t_size pl_count = pm->get_playlist_count();
+                for (t_size pl = 0; pl < pl_count && target_pl == pfc_infinite; ++pl) {
+                    const t_size cnt = pm->playlist_get_item_count(pl);
+                    for (t_size idx = 0; idx < cnt; ++idx) {
+                        metadb_handle_ptr item;
+                        if (!pm->playlist_get_item_handle(item, pl, idx) || item.is_empty()) continue;
+                        const char* p = item->get_path();
+                        if (p && ph_url == p) {
+                            target_pl = pl;
+                            target_idx = idx;
+                            break;
+                        }
+                    }
+                }
+
+                if (target_pl == pfc_infinite) {
+                    target_pl = pm->get_active_playlist();
+                    if (target_pl == pfc_infinite) {
+                        target_pl = pm->create_playlist("Default", pfc_infinite, 0);
+                        pm->set_active_playlist(target_pl);
+                    }
+                    target_idx = pm->playlist_get_item_count(target_pl);
+                } else {
+                    pm->playlist_remove_items(target_pl, pfc::bit_array_one(target_idx));
+                }
+
+                metadb_handle_list handles;
+                metadb_handle_list local_to_load;
+                auto hints = metadb_hint_list_v3::create();
+                const t_filestats stats = next_hint_filestats();
+
+                for (const auto& item : prepared) {
+                    if (!item.cached_local.empty()) {
+                        pfc::string8 canonical;
+                        filesystem::g_get_canonical_path(wide_to_utf8(item.cached_local).c_str(), canonical);
+                        metadb_handle_ptr h;
+                        metadb::get()->handle_create(h, make_playable_location(canonical.c_str(), 0));
+                        if (h.is_valid()) {
+                            handles.add_item(h);
+                            local_to_load.add_item(h);
+                        }
+                    } else {
+                        std::string yt_url = make_yt_scheme_watch_url(item.meta.video_id);
+                        metadb_handle_ptr h;
+                        metadb::get()->handle_create(h, make_playable_location(yt_url.c_str(), 0));
+                        if (h.is_valid()) {
+                            file_info_impl info;
+                            fill_file_info(item.meta.video_id, item.meta.watch_url, info);
+                            hints->add_hint_forced(h, info, stats, true);
+                            handles.add_item(h);
+                        }
+                    }
+                }
+
+                hints->on_done();
+                t_size inserted = pfc_infinite;
+                if (handles.get_count() > 0) {
+                    inserted = pm->playlist_insert_items(target_pl, target_idx, handles, pfc::bit_array_false());
+                    metadb_io::get()->dispatch_refresh(handles);
+                }
+                if (local_to_load.get_count() > 0) {
+                    metadb_io_v2::get()->load_info_async(
+                        local_to_load,
+                        metadb_io::load_info_default,
+                        core_api::get_main_window(),
+                        metadb_io_v3::op_flag_no_errors | metadb_io_v3::op_flag_background,
+                        nullptr);
+                }
+
+                if (want_autoplay && inserted != pfc_infinite) {
+                    pm->playlist_set_selection(target_pl, pfc::bit_array_true(), pfc::bit_array_one(inserted));
+                    pm->playlist_set_focus_item(target_pl, inserted);
+                    pm->playlist_ensure_visible(target_pl, inserted);
+                    pm->playlist_execute_default_action(target_pl, inserted);
+                }
+
+                // Now start background crawler for all queued items
+                start_crawler_if_needed(false);
+            } catch (...) {
+            }
+        });
+    });
+}
+
+} // namespace fb2k_playsound

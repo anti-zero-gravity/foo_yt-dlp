@@ -74,12 +74,19 @@ extern cfg_string cfg_playsound_path;
 extern cfg_string cfg_ffmpeg_path;
 extern cfg_string cfg_affinity_mask;
 extern cfg_uint   cfg_render_mode;
+extern cfg_string cfg_youtube_dir;
+extern cfg_uint   cfg_flying_overlap_ms;
+extern cfg_bool   cfg_auto_play_on_add;
 
 std::wstring get_fb2k_profile_dir_w();
 std::wstring get_effective_wav_dir_w(const char* override_utf8 = nullptr);
 std::wstring get_target_wav_path_w(const char* override_wav_dir_utf8 = nullptr);
+std::wstring get_next_wav_path_w(const char* override_wav_dir_utf8 = nullptr);
 std::wstring get_effective_playsound_exe_w(const char* override_utf8 = nullptr);
 std::wstring get_effective_ffmpeg_exe_w(const char* override_utf8 = nullptr);
+std::wstring get_effective_youtube_dir_w(const char* override_utf8 = nullptr);
+std::wstring get_ytdlp_exe_path_w();
+uint32_t get_effective_flying_overlap_ms();
 RenderMode get_effective_render_mode();
 #endif
 

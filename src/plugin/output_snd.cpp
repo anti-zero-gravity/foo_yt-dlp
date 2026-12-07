@@ -3,6 +3,8 @@
 #include "guids.h"
 #include "playsound_runner.h"
 #include "wav_renderer.h"
+#include "youtube_manager.h"
+#include "youtube_utils.h"
 
 #include <SDK/output.h>
 #include <SDK/play_callback.h>
@@ -35,6 +37,24 @@ double qpc_elapsed_sec(uint64_t start_ticks, uint64_t end_ticks) {
     return static_cast<double>(end_ticks - start_ticks) * s_inv_freq;
 }
 
+bool move_file_replace_with_retry(
+    const std::wstring& src,
+    const std::wstring& dst,
+    int max_attempts = 40,
+    DWORD sleep_ms = 10) {
+    for (int i = 0; i < max_attempts; ++i) {
+        if (MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return false;
+        }
+        Sleep(sleep_ms);
+    }
+    return false;
+}
+
 class output_snd;
 
 struct SharedPlaybackBridge {
@@ -62,14 +82,14 @@ void maybe_offer_ffmpeg_install_async() {
         std::wstring already = get_effective_ffmpeg_exe_w();
         if (!already.empty()) return;
 
-        std::wstring tools_dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"fb2k-snd"), L"tools");
+        std::wstring tools_dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"fb2k-playsound"), L"tools");
         std::wstring installed;
         std::wstring msg;
         if (install_ffmpeg_interactive(core_api::get_main_window(), tools_dir, installed, msg)) {
             cfg_ffmpeg_path = wide_to_utf8(installed).c_str();
-            FB2K_console_formatter() << "fb2k-snd: " << wide_to_utf8(msg).c_str();
+            FB2K_console_formatter() << "fb2k-playsound: " << wide_to_utf8(msg).c_str();
         } else if (!msg.empty()) {
-            FB2K_console_formatter() << "fb2k-snd: " << wide_to_utf8(msg).c_str();
+            FB2K_console_formatter() << "fb2k-playsound: " << wide_to_utf8(msg).c_str();
         }
     });
 }
@@ -128,7 +148,7 @@ public:
     }
 
     static void g_enum_devices(output_device_enum_callback& p_callback) {
-        p_callback.on_device(guid_device_fb2k_playsound, "fb2k-snd (playsound.exe)");
+        p_callback.on_device(guid_device_fb2k_playsound, "fb2k-playsound (playsound.exe)");
     }
 
     static GUID g_get_guid() {
@@ -136,7 +156,7 @@ public:
     }
 
     static const char* g_get_name() {
-        return "fb2k-snd (playsound.exe)";
+        return "fb2k-playsound (playsound.exe)";
     }
 
     static bool g_advanced_settings_query() { return false; }
@@ -159,9 +179,10 @@ public:
 
         if (m_state == PlayState::Idle || m_awaiting_track_after_flush) {
             m_awaiting_track_after_flush = false;
+            m_queried_now_playing_fallback = false;
             m_has_pending_track = false;
             m_pending_track.release();
-            begin_prepare(track, 0.0, false);
+            begin_prepare(track, 0.0, true);
             return;
         }
 
@@ -169,6 +190,9 @@ public:
         // back to the seeked current track and calls hint_source(current_track) before writing samples.
         if (m_state == PlayState::WaitingSeekTime) {
             m_current_track = track;
+            return;
+        }
+        if (is_seamless_upgrade_track(track)) {
             return;
         }
         if (total_written_samples() == 0 && m_current_track.is_valid() && track == m_current_track) {
@@ -200,6 +224,29 @@ public:
         signal_trigger();
     }
 
+    bool arm_seamless_upgrade(const metadb_handle_ptr& local_track, double* out_resume_sec) {
+        if (local_track.is_empty()) return false;
+        if (!m_is_playing_active.load(std::memory_order_acquire) ||
+            m_paused_atomic.load(std::memory_order_acquire)) {
+            return false;
+        }
+
+        const uint64_t now = qpc_now();
+        const double cur_pos = current_track_pos_sec(now);
+        {
+            std::lock_guard<std::mutex> g(m_upgrade_mutex);
+            m_upgrade_active = true;
+            m_upgrade_awaiting_seek = (cur_pos > 0.05);
+            m_upgrade_track = local_track;
+            m_upgrade_resume_sec = cur_pos;
+            m_upgrade_armed_qpc = now;
+        }
+        if (out_resume_sec) {
+            *out_resume_sec = cur_pos;
+        }
+        return true;
+    }
+
 protected:
     void open(audio_chunk::spec_t const& p_spec) override {
         m_spec = p_spec;
@@ -214,6 +261,16 @@ protected:
     void on_update() override {
         const uint64_t now = qpc_now();
 
+        // 0. Expire stale seamless-upgrade arm after 3s safety window
+        {
+            std::lock_guard<std::mutex> g(m_upgrade_mutex);
+            if (m_upgrade_active && qpc_elapsed_sec(m_upgrade_armed_qpc, now) >= 3.0) {
+                m_upgrade_active = false;
+                m_upgrade_awaiting_seek = false;
+                m_upgrade_track.release();
+            }
+        }
+
         // 1. Consume async main-thread seek / fallback new-track signals
         double seek_target = -1.0;
         bool has_new_seek = false;
@@ -226,33 +283,79 @@ protected:
                 seek_target = m_pending_seek_sec;
                 has_new_seek = true;
             }
-            if (!m_saw_hint_source && m_latest_cb_track_seq != m_consumed_cb_track_seq) {
+            if (m_latest_cb_track_seq != m_consumed_cb_track_seq) {
                 m_consumed_cb_track_seq = m_latest_cb_track_seq;
                 cb_track = m_fallback_track;
                 has_cb_track = cb_track.is_valid();
             }
         }
 
-        // Fallback track start for older hosts without output_v7::hint_source
-        if (has_cb_track && !m_saw_hint_source) {
-            if (m_state == PlayState::Idle || m_awaiting_track_after_flush) {
+        // Authoritative audible track sync: handles skips to already pre-opened tracks,
+        // cross-playlist double-clicks where hint_source preceded flush_changing_track, and fallback hosts.
+        if (has_cb_track) {
+            const bool was_idle_or_flushed = (m_state == PlayState::Idle || m_awaiting_track_after_flush);
+            const bool is_unexpected_track_switch =
+                !was_idle_or_flushed &&
+                m_current_track.is_valid() &&
+                (cb_track != m_current_track) &&
+                !(m_has_pending_track && m_pending_track == cb_track);
+
+            if (was_idle_or_flushed || is_unexpected_track_switch) {
                 m_awaiting_track_after_flush = false;
-                begin_prepare(cb_track, 0.0, false);
-            } else {
+                m_queried_now_playing_fallback = false;
+                m_has_pending_track = false;
+                m_pending_track.release();
+                begin_prepare(cb_track, 0.0, was_idle_or_flushed);
+            } else if (!m_saw_hint_source) {
                 m_pending_track = cb_track;
                 m_has_pending_track = true;
                 m_pending_since_qpc = 0;
             }
+        } else if (m_state == PlayState::Idle && m_awaiting_track_after_flush &&
+                   total_written_samples() > 0 && !m_queried_now_playing_fallback &&
+                   qpc_elapsed_sec(m_flush_track_qpc, now) >= 0.080) {
+            // Self-healing fallback if same track was restarted without duplicate hint_source/callback
+            m_queried_now_playing_fallback = true;
+            fb2k::inMainThread([]() {
+                metadb_handle_ptr now_trk;
+                if (playback_control::get()->get_now_playing(now_trk) && now_trk.is_valid()) {
+                    std::lock_guard<std::mutex> g(bridge().mutex);
+                    bridge().last_cb_track = now_trk;
+                    const uint64_t seq = ++bridge().cb_track_seq;
+                    if (bridge().active_output) {
+                        bridge().active_output->on_main_thread_new_track(now_trk, seq);
+                    }
+                }
+            });
         }
 
         // 2. Apply seek target
         if (has_new_seek && m_current_track.is_valid()) {
             const double clamped_seek = (seek_target >= 0.0) ? seek_target : 0.0;
+            bool absorbed_upgrade_seek = false;
+            {
+                std::lock_guard<std::mutex> g(m_upgrade_mutex);
+                if (m_upgrade_active && m_upgrade_awaiting_seek) {
+                    const double diff = std::fabs(clamped_seek - m_upgrade_resume_sec);
+                    m_upgrade_active = false;
+                    m_upgrade_awaiting_seek = false;
+                    m_upgrade_track.release();
+                    if (diff <= 1.5) {
+                        absorbed_upgrade_seek = true;
+                    }
+                }
+            }
+            if (absorbed_upgrade_seek) {
+                m_active_offset_sec = clamped_seek;
+                return;
+            }
+
             m_active_offset_sec = clamped_seek;
             if (m_paused) {
                 m_paused_pos_sec = clamped_seek;
                 reset_clock_stream(false);
                 m_state = PlayState::Paused;
+                m_is_playing_active.store(false, std::memory_order_release);
             } else {
                 begin_prepare(m_current_track, clamped_seek, false);
             }
@@ -278,18 +381,35 @@ protected:
                 join_prep_thread();
                 const uint64_t launch_qpc = m_prep_launch_qpc.load(std::memory_order_acquire);
                 const double rendered_dur = m_prep_rendered_dur.load(std::memory_order_acquire);
+                const bool is_partial_head = m_prep_is_partial_head.load(std::memory_order_acquire);
                 m_rendered_duration_sec = rendered_dur;
 
                 if (m_paused) {
-                    m_runner.stop();
+                    if (m_runner) m_runner->stop();
                     m_state = PlayState::Paused;
+                    m_is_playing_active.store(false, std::memory_order_release);
                 } else {
-                    start_clock_at(launch_qpc ? launch_qpc : now);
+                    const uint64_t effective_start_qpc = launch_qpc ? launch_qpc : now;
+                    start_clock_at(effective_start_qpc);
                     m_state = PlayState::Playing;
+                    m_is_playing_active.store(true, std::memory_order_release);
+                    if (is_partial_head && m_current_track.is_valid()) {
+                        m_head_segment_start_qpc = effective_start_qpc;
+                        m_head_segment_dur_sec = rendered_dur;
+                        start_seam_prepare_async(
+                            m_current_track,
+                            m_active_offset_sec + rendered_dur,
+                            rendered_dur,
+                            effective_start_qpc);
+                    } else {
+                        m_head_segment_start_qpc = 0;
+                        m_head_segment_dur_sec = 0.0;
+                    }
                 }
             } else if (prep_res == -1) {
                 join_prep_thread();
                 m_rendered_duration_sec = 0.0;
+                m_is_playing_active.store(false, std::memory_order_release);
                 if (m_paused) {
                     m_state = PlayState::Paused;
                 } else {
@@ -301,20 +421,86 @@ protected:
             }
         }
 
-        // 5. Monitor active playback & sequential track transitions
+        // 5. Monitor active playback, 20s early-play seam handoff & sequential track transitions
         if ((m_state == PlayState::Playing || m_state == PlayState::Failed) && !m_paused) {
-            const bool ps_running = (m_state == PlayState::Playing) ? m_runner.is_running() : false;
+            const bool ps_running = (m_state == PlayState::Playing && m_runner) ? m_runner->is_running() : false;
             const double seg_elapsed = current_segment_elapsed_sec(now);
+
+            // 5a. Phase B 20s early-play handoff: image.wav is ALREADY rewritten before 20s;
+            //     at (20s - Flying Overlap), simply launch 2nd playsound.exe and let 1st exit naturally (code 0).
+            if (m_state == PlayState::Playing && m_waiting_seam_handoff) {
+                const int seam_state = m_seam_ready.load(std::memory_order_acquire);
+                const double overlap_sec = static_cast<double>(get_effective_flying_overlap_ms()) / 1000.0;
+                const double head_dur = (m_head_segment_dur_sec > 0.0) ? m_head_segment_dur_sec : m_rendered_duration_sec;
+                const double head_elapsed = (m_head_segment_start_qpc != 0)
+                                                ? qpc_elapsed_sec(m_head_segment_start_qpc, now)
+                                                : seg_elapsed;
+                const double trigger_sec = (head_dur > overlap_sec + 0.2)
+                                               ? (head_dur - overlap_sec)
+                                               : head_dur;
+
+                if (seam_state == -1) {
+                    join_seam_thread();
+                    m_waiting_seam_handoff = false;
+                    m_head_segment_start_qpc = 0;
+                    m_head_segment_dur_sec = 0.0;
+                    m_upgraded_during_head = false;
+                } else if (head_elapsed >= trigger_sec || !ps_running) {
+                    if (seam_state == 1) {
+                        join_seam_thread();
+                        const uint64_t switch_qpc = qpc_now();
+                        if (!m_upgraded_during_head) {
+                            freeze_clock_at(switch_qpc);
+                        }
+
+                        // Move 1st playsound.exe to retiring slot WITHOUT terminating it so it finishes naturally (code 0)
+                        m_retiring_runner = std::move(m_runner);
+                        m_runner = std::make_unique<PlaysoundRunner>();
+
+                        std::wstring ps_err;
+                        HANDLE trig = m_trigger_event;
+                        if (m_runner->start(
+                                m_seam_playsound_exe,
+                                m_seam_affinity_arg,
+                                [trig](DWORD) {
+                                    if (trig) SetEvent(trig);
+                                },
+                                &ps_err)) {
+                            m_rendered_duration_sec = m_seam_rendered_dur.load(std::memory_order_acquire);
+                            m_waiting_seam_handoff = false;
+                            m_head_segment_start_qpc = 0;
+                            m_head_segment_dur_sec = 0.0;
+                            if (!m_upgraded_during_head) {
+                                m_active_offset_sec = m_seam_next_offset_sec;
+                                start_clock_at(qpc_now());
+                            } else {
+                                m_upgraded_during_head = false;
+                            }
+                            return;
+                        }
+                        FB2K_console_formatter() << "fb2k-playsound: 2nd playsound.exe failed on 20s handoff: "
+                                                 << wide_to_utf8(ps_err).c_str();
+                        m_waiting_seam_handoff = false;
+                        m_head_segment_start_qpc = 0;
+                        m_head_segment_dur_sec = 0.0;
+                        m_upgraded_during_head = false;
+                    } else if (!ps_running) {
+                        // Head 20s ended before slow full-download finished: hold clock and wait for image.wav rewrite
+                        freeze_clock_at(now);
+                        return;
+                    }
+                }
+            }
 
             // Detect external termination (e.g. Task Manager kill) vs natural EOF exit of playsound.exe.
             // With full-track buffering, foobar2000 finishes feeding the whole track immediately at t~0.1s,
             // so distinguish natural completion via exit code 0 + non-immediate exit rather than m_eos_signaled.
             if (m_state == PlayState::Playing && !ps_running) {
-                const DWORD exit_code = m_runner.last_exit_code();
+                const DWORD exit_code = m_runner ? m_runner->last_exit_code() : 0;
                 const double expected_dur = expected_segment_duration_sec();
                 const bool immediate_snd_failure = (expected_dur > 1.5) && (seg_elapsed < 0.5);
                 const bool natural_eof =
-                    m_runner.finished_naturally() &&
+                    (m_runner && m_runner->finished_naturally()) &&
                     (exit_code == 0) &&
                     !immediate_snd_failure;
 
@@ -325,7 +511,7 @@ protected:
                     m_hold_eos_tail = false;
                 } else {
                     // External mid-track kill or immediate exit of playsound.exe -> stop foobar2000 cleanly
-                    FB2K_console_formatter() << "fb2k-snd: playsound.exe exited early (code="
+                    FB2K_console_formatter() << "fb2k-playsound: playsound.exe exited early (code="
                                              << static_cast<uint32_t>(exit_code)
                                              << ", elapsed=" << seg_elapsed << "s); stopping playback.";
                     freeze_clock_at(now);
@@ -364,10 +550,8 @@ protected:
         if (!m_spec.is_valid() || m_paused) return 0;
         if (m_has_pending_track) return 0;
 
-        // Pre-buffer up to m_max_buffer_samples during Preparing, Playing, and Failed
-        if (m_state != PlayState::Preparing &&
-            m_state != PlayState::Playing &&
-            m_state != PlayState::Failed) {
+        // Only hold intake briefly during WaitingSeekTime (<65ms); never block in Idle/awaiting_track_after_flush
+        if (m_state == PlayState::WaitingSeekTime) {
             return 0;
         }
 
@@ -403,6 +587,21 @@ protected:
     }
 
     void on_flush() override {
+        // Absorb the initial seek triggered by seamless local .webm track upgrade without stopping playsound.exe
+        {
+            std::lock_guard<std::mutex> g(m_upgrade_mutex);
+            if (m_upgrade_active && m_upgrade_awaiting_seek) {
+                reset_clock_stream(false);
+                start_clock_at(qpc_now());
+                m_eos_signaled = false;
+                m_has_pending_track = false;
+                m_pending_track.release();
+                m_pending_since_qpc = 0;
+                m_active_offset_sec = m_upgrade_resume_sec;
+                return;
+            }
+        }
+
         // Seek within current track (or live DSP chain flush):
         // discard any pre-buffered next-track reservation so can_write_samples() accepts post-seek samples.
         const double cur_pos = current_track_pos_sec(qpc_now());
@@ -415,18 +614,49 @@ protected:
         m_active_offset_sec = cur_pos;
         m_flush_qpc = qpc_now();
         m_state = PlayState::WaitingSeekTime;
+        m_is_playing_active.store(false, std::memory_order_release);
     }
 
     void on_flush_changing_track() override {
+        // Seamless upgrade from yt+https://... to local .webm: keep playsound.exe & seam thread running
+        {
+            std::lock_guard<std::mutex> g(m_upgrade_mutex);
+            if (m_upgrade_active) {
+                this->on_need_reopen();
+                reset_clock_stream(false);
+                start_clock_at(qpc_now());
+                m_current_track = m_upgrade_track;
+                m_eos_signaled = false;
+                m_has_pending_track = false;
+                m_pending_track.release();
+                m_pending_since_qpc = 0;
+                m_active_offset_sec = m_upgrade_resume_sec;
+                m_awaiting_track_after_flush = false;
+                m_queried_now_playing_fallback = false;
+                m_upgraded_during_head = m_waiting_seam_handoff;
+                if (!m_upgrade_awaiting_seek) {
+                    m_upgrade_active = false;
+                    m_upgrade_track.release();
+                }
+                return;
+            }
+        }
+
         // Manual track change (Play / Next / Prev / playlist double-click)
         cancel_prepare_and_stop_audio();
+        this->on_need_reopen();
         reset_clock_stream(false);
+        m_current_track.release();
         m_eos_signaled = false;
         m_has_pending_track = false;
         m_pending_track.release();
+        m_pending_since_qpc = 0;
         m_active_offset_sec = 0.0;
         m_awaiting_track_after_flush = true;
+        m_flush_track_qpc = qpc_now();
+        m_queried_now_playing_fallback = false;
         m_state = PlayState::Idle;
+        m_is_playing_active.store(false, std::memory_order_release);
     }
 
     void on_force_play() override {
@@ -440,18 +670,21 @@ protected:
         if (p_state == m_paused) return;
         const uint64_t now = qpc_now();
         m_paused = p_state;
+        m_paused_atomic.store(p_state, std::memory_order_release);
 
         if (m_paused) {
             m_paused_pos_sec = current_track_pos_sec(now);
             freeze_clock_at(now);
             cancel_prepare_and_stop_audio();
             m_state = PlayState::Paused;
+            m_is_playing_active.store(false, std::memory_order_release);
         } else {
             if (m_current_track.is_valid()) {
                 // Preserve m_written_samples & m_base_played_samples because foobar2000 does not flush on unpause
                 begin_prepare(m_current_track, m_paused_pos_sec, true);
             } else {
                 m_state = PlayState::Idle;
+                m_is_playing_active.store(false, std::memory_order_release);
             }
         }
         signal_trigger();
@@ -590,10 +823,156 @@ private:
         }
     }
 
+    void join_seam_thread() {
+        std::thread t;
+        {
+            std::lock_guard<std::mutex> g(m_seam_mutex);
+            if (m_seam_thread.joinable()) {
+                t = std::move(m_seam_thread);
+            }
+        }
+        if (t.joinable()) {
+            if (t.get_id() == std::this_thread::get_id()) {
+                t.detach();
+            } else {
+                t.join();
+            }
+        }
+    }
+
+    bool is_seamless_upgrade_track(const metadb_handle_ptr& track) const {
+        std::lock_guard<std::mutex> g(m_upgrade_mutex);
+        return m_upgrade_active && m_upgrade_track.is_valid() && track == m_upgrade_track;
+    }
+
     void cancel_prepare_and_stop_audio() {
+        m_is_playing_active.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> g(m_upgrade_mutex);
+            m_upgrade_active = false;
+            m_upgrade_awaiting_seek = false;
+            m_upgrade_track.release();
+        }
+        m_upgraded_during_head = false;
+        m_head_segment_start_qpc = 0;
+        m_head_segment_dur_sec = 0.0;
         m_cancel_prep.store(true, std::memory_order_release);
+        m_cancel_seam.store(true, std::memory_order_release);
+        m_waiting_seam_handoff = false;
         join_prep_thread();
-        m_runner.stop();
+        join_seam_thread();
+        if (m_runner) m_runner->stop();
+        if (m_retiring_runner) {
+            m_retiring_runner->stop();
+            m_retiring_runner.reset();
+        }
+        if (!m_seam_next_wav_path.empty()) {
+            delete_file_with_retry(m_seam_next_wav_path, 4, 10);
+            m_seam_next_wav_path.clear();
+        }
+    }
+
+    void start_seam_prepare_async(
+        const metadb_handle_ptr& track,
+        double next_offset_sec,
+        double head_dur_sec,
+        uint64_t head_start_qpc) {
+
+        m_cancel_seam.store(true, std::memory_order_release);
+        join_seam_thread();
+
+        const char* raw_path = track.is_valid() ? track->get_path() : nullptr;
+        if (!raw_path || !is_youtube_url(raw_path)) return;
+
+        std::string raw_url(raw_path);
+        const RenderMode mode = get_effective_render_mode();
+        const std::wstring ffmpeg_exe = get_effective_ffmpeg_exe_w();
+        const std::wstring next_wav = get_next_wav_path_w();
+        m_seam_next_wav_path = next_wav;
+        m_seam_playsound_exe = get_effective_playsound_exe_w();
+        m_seam_affinity_arg = format_affinity_arg_for_playsound(cfg_affinity_mask.get().c_str());
+        m_seam_next_offset_sec = next_offset_sec;
+        m_seam_rendered_dur.store(0.0, std::memory_order_release);
+        m_seam_ready.store(0, std::memory_order_release);
+        m_cancel_seam.store(false, std::memory_order_release);
+        m_waiting_seam_handoff = true;
+
+        std::lock_guard<std::mutex> g(m_seam_mutex);
+        m_seam_thread = std::thread([this, raw_url, next_offset_sec, head_dur_sec, head_start_qpc, mode, ffmpeg_exe, next_wav]() {
+            std::wstring local_path;
+            std::wstring err;
+            if (!YoutubeManager::instance().wait_for_local_file(raw_url, m_cancel_seam, local_path, &err)) {
+                m_seam_ready.store(-1, std::memory_order_release);
+                signal_trigger();
+                return;
+            }
+            if (m_cancel_seam.load(std::memory_order_acquire)) return;
+
+            pfc::string8 canonical;
+            filesystem::g_get_canonical_path(wide_to_utf8(local_path).c_str(), canonical);
+            metadb_handle_ptr local_track;
+            metadb::get()->handle_create(local_track, make_playable_location(canonical.c_str(), 0));
+
+            double next_dur = 0.0;
+            std::wstring render_err;
+            if (!render_track_to_wav(
+                    local_track,
+                    next_offset_sec,
+                    mode,
+                    ffmpeg_exe,
+                    next_wav,
+                    m_cancel_seam,
+                    &next_dur,
+                    &render_err,
+                    nullptr) || next_dur <= 0.05) {
+                delete_file_with_retry(next_wav, 4, 10);
+                m_seam_ready.store(-1, std::memory_order_release);
+                signal_trigger();
+                return;
+            }
+
+            if (m_cancel_seam.load(std::memory_order_acquire)) {
+                delete_file_with_retry(next_wav, 4, 10);
+                return;
+            }
+
+            // Ensure 1st playsound.exe has finished its initial in-memory load (~0.5s),
+            // then proactively rewrite image.wav BEFORE 20s so the 20s trigger only launches 2nd playsound.exe.
+            while (!m_cancel_seam.load(std::memory_order_acquire) &&
+                   qpc_elapsed_sec(head_start_qpc, qpc_now()) < 0.5) {
+                Sleep(20);
+            }
+            if (m_cancel_seam.load(std::memory_order_acquire)) {
+                delete_file_with_retry(next_wav, 4, 10);
+                return;
+            }
+
+            const std::wstring target_wav = get_target_wav_path_w();
+            if (!move_file_replace_with_retry(next_wav, target_wav, 40, 10)) {
+                FB2K_console_formatter() << "fb2k-playsound: Failed to pre-write image.wav before 20s handoff.";
+                delete_file_with_retry(next_wav, 4, 10);
+                m_seam_ready.store(-1, std::memory_order_release);
+                signal_trigger();
+                return;
+            }
+
+            m_seam_rendered_dur.store(next_dur, std::memory_order_release);
+            m_seam_ready.store(1, std::memory_order_release);
+            signal_trigger();
+
+            // Precision wakeup right at (head_dur_sec - Flying Overlap) so on_update() doesn't wait for 250ms heartbeat
+            const double overlap_sec = static_cast<double>(get_effective_flying_overlap_ms()) / 1000.0;
+            const double trigger_sec = (head_dur_sec > overlap_sec + 0.2) ? (head_dur_sec - overlap_sec) : head_dur_sec;
+            while (!m_cancel_seam.load(std::memory_order_acquire)) {
+                const double elapsed = qpc_elapsed_sec(head_start_qpc, qpc_now());
+                if (elapsed >= trigger_sec) {
+                    signal_trigger();
+                    break;
+                }
+                const double rem_ms = (trigger_sec - elapsed) * 1000.0;
+                Sleep((rem_ms > 20.0) ? 10 : 1);
+            }
+        });
     }
 
     void begin_prepare(const metadb_handle_ptr& track, double start_offset_sec, bool preserve_paused_buffer) {
@@ -626,13 +1005,14 @@ private:
         m_cancel_prep.store(false, std::memory_order_release);
         m_prep_launch_qpc.store(0, std::memory_order_release);
         m_prep_rendered_dur.store(0.0, std::memory_order_release);
+        m_prep_is_partial_head.store(false, std::memory_order_release);
         m_prep_result.store(0, std::memory_order_release);
         m_state = PlayState::Preparing;
 
         std::lock_guard<std::mutex> g(m_prep_mutex);
         m_prep_thread = std::thread([this, track, offset = m_active_offset_sec, mode, target_wav, playsound_exe, ffmpeg_exe, affinity_arg]() {
             if (playsound_exe.empty() || !file_exists_w(playsound_exe)) {
-                FB2K_console_formatter() << "fb2k-snd: playsound.exe not found! Check Preferences > Tools > fb2k-snd.";
+                FB2K_console_formatter() << "fb2k-playsound: playsound.exe not found! Check Preferences > Tools > fb2k-playsound.";
                 m_prep_result.store(-1, std::memory_order_release);
                 signal_trigger();
                 return;
@@ -640,13 +1020,14 @@ private:
 
             std::wstring reg_err;
             if (!sync_sound_alias_registry(target_wav, nullptr, &reg_err)) {
-                FB2K_console_formatter() << "fb2k-snd: Registry sync failed: " << wide_to_utf8(reg_err).c_str();
+                FB2K_console_formatter() << "fb2k-playsound: Registry sync failed: " << wide_to_utf8(reg_err).c_str();
                 m_prep_result.store(-1, std::memory_order_release);
                 signal_trigger();
                 return;
             }
 
             double rendered_dur = 0.0;
+            bool is_partial_head = false;
             std::wstring render_err;
             if (!render_track_to_wav(
                     track,
@@ -656,9 +1037,10 @@ private:
                     target_wav,
                     m_cancel_prep,
                     &rendered_dur,
-                    &render_err)) {
+                    &render_err,
+                    &is_partial_head)) {
                 if (!m_cancel_prep.load(std::memory_order_acquire)) {
-                    FB2K_console_formatter() << "fb2k-snd: WAV render failed: " << wide_to_utf8(render_err).c_str();
+                    FB2K_console_formatter() << "fb2k-playsound: WAV render failed: " << wide_to_utf8(render_err).c_str();
                 }
                 m_prep_result.store(-1, std::memory_order_release);
                 signal_trigger();
@@ -673,20 +1055,22 @@ private:
 
             std::wstring ps_err;
             HANDLE trig = m_trigger_event;
-            if (!m_runner.start(
+            if (!m_runner) m_runner = std::make_unique<PlaysoundRunner>();
+            if (!m_runner->start(
                     playsound_exe,
                     affinity_arg,
                     [trig](DWORD) {
                         if (trig) SetEvent(trig);
                     },
                     &ps_err)) {
-                FB2K_console_formatter() << "fb2k-snd: Failed to start playsound.exe: " << wide_to_utf8(ps_err).c_str();
+                FB2K_console_formatter() << "fb2k-playsound: Failed to start playsound.exe: " << wide_to_utf8(ps_err).c_str();
                 m_prep_result.store(-1, std::memory_order_release);
                 signal_trigger();
                 return;
             }
 
             m_prep_rendered_dur.store(rendered_dur, std::memory_order_release);
+            m_prep_is_partial_head.store(is_partial_head, std::memory_order_release);
             m_prep_launch_qpc.store(qpc_now(), std::memory_order_release);
             m_prep_result.store(1, std::memory_order_release);
             signal_trigger();
@@ -711,6 +1095,7 @@ private:
     mutable uint64_t m_eos_drained_qpc = 0;
 
     uint64_t m_flush_qpc = 0;
+    uint64_t m_flush_track_qpc = 0;
     uint64_t m_pending_since_qpc = 0;
 
     PlayState m_state = PlayState::Idle;
@@ -718,6 +1103,7 @@ private:
     bool m_eos_signaled = false;
     bool m_saw_hint_source = false;
     bool m_awaiting_track_after_flush = false;
+    bool m_queried_now_playing_fallback = false;
 
     metadb_handle_ptr m_current_track;
     double m_active_offset_sec = 0.0;
@@ -741,8 +1127,35 @@ private:
     std::atomic<int> m_prep_result{0};
     std::atomic<uint64_t> m_prep_launch_qpc{0};
     std::atomic<double> m_prep_rendered_dur{0.0};
+    std::atomic<bool> m_prep_is_partial_head{false};
     std::thread m_prep_thread;
-    PlaysoundRunner m_runner;
+
+    std::atomic<bool> m_is_playing_active{false};
+    std::atomic<bool> m_paused_atomic{false};
+    mutable std::mutex m_upgrade_mutex;
+    bool m_upgrade_active = false;
+    bool m_upgrade_awaiting_seek = false;
+    bool m_upgraded_during_head = false;
+    metadb_handle_ptr m_upgrade_track;
+    double m_upgrade_resume_sec = 0.0;
+    uint64_t m_upgrade_armed_qpc = 0;
+
+    // Phase B 20s early-play seam handoff state
+    std::mutex m_seam_mutex;
+    std::thread m_seam_thread;
+    std::atomic<bool> m_cancel_seam{false};
+    std::atomic<int> m_seam_ready{0};
+    std::atomic<double> m_seam_rendered_dur{0.0};
+    double m_seam_next_offset_sec = 0.0;
+    uint64_t m_head_segment_start_qpc = 0;
+    double m_head_segment_dur_sec = 0.0;
+    bool m_waiting_seam_handoff = false;
+    std::wstring m_seam_next_wav_path;
+    std::wstring m_seam_playsound_exe;
+    std::wstring m_seam_affinity_arg;
+
+    std::unique_ptr<PlaysoundRunner> m_runner = std::make_unique<PlaysoundRunner>();
+    std::unique_ptr<PlaysoundRunner> m_retiring_runner;
 };
 
 static output_factory_t<output_snd> g_output_snd_factory;
@@ -795,6 +1208,12 @@ FB2K_SERVICE_FACTORY(playback_bridge_callback);
 void shutdown_active_output_on_quit() {
     std::lock_guard<std::mutex> g(bridge().mutex);
     bridge().last_cb_track.release();
+}
+
+bool arm_seamless_local_track_upgrade(const metadb_handle_ptr& local_track, double* out_resume_sec) {
+    std::lock_guard<std::mutex> g(bridge().mutex);
+    if (!bridge().active_output) return false;
+    return bridge().active_output->arm_seamless_upgrade(local_track, out_resume_sec);
 }
 
 } // namespace fb2k_playsound

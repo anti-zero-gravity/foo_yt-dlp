@@ -1,12 +1,13 @@
 #include "stdafx.h"
 #include "config.h"
 #include "wav_renderer.h"
+#include "youtube_manager.h"
 
 DECLARE_COMPONENT_VERSION(
-    "fb2k-snd",
-    "0.1.0",
-    "fb2k-snd (foo_fb2k_playsound.dll)\n"
-    "High-fidelity 24-bit PCM WAV (pcm_s24le) + playsound.exe (sndPlaySoundA) output bridge for foobar2000 v2.0+.");
+    "fb2k-playsound",
+    "0.2.0",
+    "fb2k-playsound (foo_fb2k_playsound.dll)\n"
+    "High-fidelity 24-bit PCM WAV (pcm_s24le) + playsound.exe (sndPlaySoundA) output bridge & direct yt-dlp YouTube integration for foobar2000 v2.0+.");
 
 VALIDATE_COMPONENT_FILENAME("foo_fb2k_playsound.dll");
 
@@ -28,9 +29,12 @@ public:
             std::wstring target_wav = get_target_wav_path_w();
             sync_sound_alias_registry(target_wav, nullptr, nullptr);
         }
+
+        YoutubeManager::instance().on_init_main_thread();
     }
 
     void on_quit() override {
+        YoutubeManager::instance().shutdown();
         shutdown_active_output_on_quit();
     }
 };

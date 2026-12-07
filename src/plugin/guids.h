@@ -9,19 +9,19 @@ inline constexpr GUID guid_output_fb2k_playsound = {
     0x8e47b7d1, 0x5c9a, 0x4e2f, { 0x9a, 0x63, 0x1d, 0x82, 0xc4, 0x7f, 0x50, 0xb1 }
 };
 
-// Output device GUID ("fb2k-snd (playsound.exe)")
+// Output device GUID ("fb2k-playsound (playsound.exe)")
 // {C3A92E14-7B85-4D1E-8E42-6F09A1B3D5C2}
 inline constexpr GUID guid_device_fb2k_playsound = {
     0xc3a92e14, 0x7b85, 0x4d1e, { 0x8e, 0x42, 0x6f, 0x09, 0xa1, 0xb3, 0xd5, 0xc2 }
 };
 
-// Preferences page GUID (Tools > fb2k-snd)
+// Preferences page GUID (Tools > fb2k-playsound)
 // {4F61D8A9-3E74-4B92-A517-9C28E0F4B6D3}
 inline constexpr GUID guid_prefs_fb2k_playsound = {
     0x4f61d8a9, 0x3e74, 0x4b92, { 0xa5, 0x17, 0x9c, 0x28, 0xe0, 0xf4, 0xb6, 0xd3 }
 };
 
-// cfg_var: WAV output directory (UTF-8 string; empty = <profile>/fb2k-snd)
+// cfg_var: WAV output directory (UTF-8 string; empty = <profile>/fb2k-playsound)
 // {A17D39C2-8B41-4E56-91F0-2E64B8C9D7E4}
 inline constexpr GUID guid_cfg_wav_dir = {
     0xa17d39c2, 0x8b41, 0x4e56, { 0x91, 0xf0, 0x2e, 0x64, 0xb8, 0xc9, 0xd7, 0xe4 }
@@ -49,6 +49,54 @@ inline constexpr GUID guid_cfg_affinity_mask = {
 // {F5B17D06-CF85-429A-9534-62A8FC011C28}
 inline constexpr GUID guid_cfg_render_mode = {
     0xf5b17d06, 0xcf85, 0x429a, { 0x95, 0x34, 0x62, 0xa8, 0xfc, 0x01, 0x1c, 0x28 }
+};
+
+// cfg_var: YouTube cache directory (UTF-8 string; empty = <profile>/fb2k-playsound/youtube_cache)
+// {A6AE8D11-61C0-416B-A1F2-2DEAECE97284}
+inline constexpr GUID guid_cfg_youtube_dir = {
+    0xa6ae8d11, 0x61c0, 0x416b, { 0xa1, 0xf2, 0x2d, 0xea, 0xec, 0xe9, 0x72, 0x84 }
+};
+
+// cfg_var: Flying overlap lead time in ms for Phase B split playback (default 80)
+// {FFE381D0-7D0E-4FBA-91CF-F13021298F68}
+inline constexpr GUID guid_cfg_flying_overlap_ms = {
+    0xffe381d0, 0x7d0e, 0x4fba, { 0x91, 0xcf, 0xf1, 0x30, 0x21, 0x29, 0x8f, 0x68 }
+};
+
+// Input entry GUID ("fb2k-playsound YouTube")
+// {BB91F5DA-CD07-4AC4-BFD3-8F33B1816009}
+inline constexpr GUID guid_input_youtube = {
+    0xbb91f5da, 0xcd07, 0x4ac4, { 0xbf, 0xd3, 0x8f, 0x33, 0xb1, 0x81, 0x60, 0x09 }
+};
+
+// Main menu command GUID ("Add YouTube URL from Clipboard")
+// {16C5B888-1E0C-4C4F-88E6-D47C54A41165}
+inline constexpr GUID guid_mainmenu_add_youtube_url = {
+    0x16c5b888, 0x1e0c, 0x4c4f, { 0x88, 0xe6, 0xd4, 0x7c, 0x54, 0xa4, 0x11, 0x65 }
+};
+
+// Playlist context menu command GUID ("Add YouTube URL from Clipboard")
+// {015CC63B-AC67-431C-9DE9-E6E7D80493D7}
+inline constexpr GUID guid_contextmenu_add_youtube_url = {
+    0x015cc63b, 0xac67, 0x431c, { 0x9d, 0xe9, 0xe6, 0xe7, 0xd8, 0x04, 0x93, 0xd7 }
+};
+
+// cfg_var: Auto-play newly added YouTube URL (default true)
+// {73F19C24-52A8-49D1-8E3B-C4167A92504E}
+inline constexpr GUID guid_cfg_auto_play_on_add = {
+    0x73f19c24, 0x52a8, 0x49d1, { 0x8e, 0x3b, 0xc4, 0x16, 0x7a, 0x92, 0x50, 0x4e }
+};
+
+// Main menu command GUID ("Auto-play on Add")
+// {84A20D35-63B9-4AE2-9F4C-D5278BA3615F}
+inline constexpr GUID guid_mainmenu_toggle_autoplay = {
+    0x84a20d35, 0x63b9, 0x4ae2, { 0x9f, 0x4c, 0xd5, 0x27, 0x8b, 0xa3, 0x61, 0x5f }
+};
+
+// Playlist context menu command GUID ("Auto-play on Add")
+// {95B31E46-74CA-4BF3-A05D-E6389CB47260}
+inline constexpr GUID guid_contextmenu_toggle_autoplay = {
+    0x95b31e46, 0x74ca, 0x4bf3, { 0xa0, 0x5d, 0xe6, 0x38, 0x9c, 0xb4, 0x72, 0x60 }
 };
 
 } // namespace fb2k_playsound

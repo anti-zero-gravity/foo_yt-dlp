@@ -109,3 +109,78 @@
    - `x64` / `x86` 両対応ビルド（`build/x64/foo_fb2k_playsound.dll`, `build/x86/foo_fb2k_playsound.dll`）および `dist/foo_fb2k_playsound.fb2k-component` パッケージ生成
 4. **Phase 2 実装**:
    - シークバー / Waveform クリックシーク（途中位置からの WAV 再切り出し再生）の高精度化および EQ 等 DSP 通過レンダリング対応、CUE / チャプター / アーカイブ等の境界検証
+
+---
+
+## 5. YouTube 直接連携・20秒先行分割再生仕様（`fb2k-playsound` Phase A / Phase B）
+
+`foo_youtube` 等の外部コンポーネントに依存せず、`foo_fb2k_playsound.dll` 自体が `yt-dlp.exe`（nightly）を直接制御してローカル保存・早出し再生・進捗表示を行う。
+
+### 5.1 名称・管理フォルダの統一
+- プロジェクト名は `fb2k-snd`、プラグイン名・UI 表示名・プロファイル内管理フォルダ名は **`fb2k-playsound`** に統一する。
+  - Preferences ページ / Output デバイス名: `Tools > fb2k-playsound`（ダイアログ寸法 `332 × 288` DLU 固定）/ `fb2k-playsound (playsound.exe)`
+  - プロファイル内管理フォルダ: `<profile>\fb2k-playsound\`
+    - `tools\yt-dlp.exe`（nightly 版）
+    - `youtube_cache\`（YouTube 音声の既定保存先）
+
+### 5.2 `yt-dlp.exe`（nightly）管理
+- プラグイン管理フォルダ（`<profile>\fb2k-playsound\tools\yt-dlp.exe`）の `yt-dlp.exe` を使用する（UI 設定オプションは設けない）。
+- foobar2000 起動時にバックグラウンド（`CREATE_NO_WINDOW`）で **`yt-dlp.exe -U --update-to nightly`** を自動実行し、常に最新状態を維持する。
+
+### 5.3 Preferences / メニュー設定項目
+1. **YouTube Cache Directory**: ダウンロードした音声ファイルの保存先フォルダ（空欄時の既定は `<profile>\fb2k-playsound\youtube_cache`、任意フォルダへ変更可能）。
+2. **Flying Overlap (ms)**: 20秒先行分割再生における後半 WAV への先行切り替え時間（既定 **`80` ms**、範囲 `0–1000` ms）。
+3. **Auto-play on Add**（チェック付きトグル、既定 **ON**）: プレイリスト右クリックメニューおよび `File` メニューに配置し、ON 時は URL 追加と同時に自動で再生（20秒早出し再生）を開始する。
+
+### 5.4 URL 追加経路・0ms 即時表示・進捗遷移・再生優先クローラー
+- **競合コンポーネント**: `foo_youtube` とは YouTube URL の処理が競合するため併用不可（公開時も無効化・削除を案内）。
+- **URL 追加の 3 経路と挿入位置**:
+  1. ブラウザからの URL ドラッグ＆ドロップ（`youtube_playlist_loader` の `text/html` インターセプト ＋ HTTP 403 時フォールバック用 `youtube_link_resolver`）
+  2. `File > Add location...`（`Ctrl+U`）
+  3. **`File > Add YouTube URL from Clipboard`**（プレイリスト末尾へ挿入）および **プレイリスト右クリックメニュー `Add YouTube URL from Clipboard`**（トラック選択中は選択範囲の最後のトラックの直後へ挿入、未選択時は末尾へ挿入）
+- **0ms 即時プレイリスト表示（保存クエリ進行中）**:
+  - 上記 3 経路のいずれでも操作直後（0ms）にまず **`[QUERYING] Saving query...`** 行をプレイリストへ1行挿入して受付完了を即座に示す。
+  - `Auto-play on Add` が ON の単体動画 URL 追加時は事前の `yt-dlp -J` 二重起動を省略して直ちに 20秒早出し再生を開始する。
+- **単体 / プレイリスト展開ルール**:
+  - `watch?v=<id>&list=<list>` のように `v=` を含む URL は **その 1 曲のみ** を追加する（`--no-playlist`）。
+  - `/playlist?list=<list>` 形式の URL は `yt-dlp -J --flat-playlist --no-warnings` で全動画を展開し、仮行を全曲に置き換えたうえで `Auto-play on Add` が ON なら先頭曲を自動再生する。
+  - 未キャッシュ動画は独自スキーム **`yt+https://www.youtube.com/watch?v=<video_id>`**（展開中仮行は `yt+https://www.youtube.com/yt_query?q=<token>`）として仮登録し、`youtube_input`（単曲 `input`）が引き受ける。
+- **リアルタイム進捗表示（`TITLE` 先頭）**:
+  - 追加直後・クエリ展開中: **`[QUERYING] Saving query...`**
+  - キュー順番待ち中: **`[QUEUE] 曲名`**
+  - 処理着手・JSON/JS 解析中（秒数なし）: **`[WAIT] 曲名`**
+  - サイト側要求のスリープ中（`[download] Sleeping X.XX seconds...`）: **`[WAIT5] 曲名`** → **`[WAIT4] 曲名`** → … → **`[WAIT1] 曲名`**
+  - ダウンロード中（`yt-dlp --newline` の `ETA` を読み取り）: **`[ETA mm:ss] 曲名`**（100% 完了行は `[ETA 00:00]`）
+  - 失敗時: **`[ERROR] 曲名`**
+  - `t_filestats` タイムスタンプ更新＋`metadb_io::dispatch_refresh` により、非再生中でもリアルタイムで画面再描画する。
+- **再生優先クローラー**:
+  - プレイリスト挿入完了後からバックグラウンドのクローラー（通常 1 本）が順次ダウンロードを実行する。
+  - 20秒早出し再生中の `video_id` はストリームリースにより同時二重叩きを回避し、20秒 WAV 完了直後に最優先で全量保存を開始する（別曲へ切り替え時は同時最大 3 本まで並行対応）。
+- **既存キャッシュヒット時**:
+  - 保存先ディレクトリ内に該当 `video_id` の完了済み音声ファイル（`[<video_id>]` または旧形式 `<video_id>[`）が存在する場合は再ダウンロードせず即座にローカルファイル（`file://...`）として登録・再生する。
+
+### 5.5 保存形式・ファイル命名規則・タグ仕様・Waveform Minibar 連動
+- **保存先**: `<YouTube Cache Directory>` 直下へフラット保存（後のプレイリスト再編成と矛盾させないためサブフォルダ分けしない）。
+- **ファイル名形式**:
+  - **`{YYMMDD_HHMMSS}_[{video_id}][{uploader}][{title}][{m}m{ss}s][{acodec}][{asr}][{abr}].<ext>`**
+  - `{YYMMDD_HHMMSS}`: ダウンロード時刻（2桁年）。Explorer 上でドロップ・DL 順に並ぶように先頭に配置。
+  - `[{m}m{ss}s]`: 再生時間（1時間以上でも `h` 表記は使わず `86m12s` のように総分数で表す）。
+  - `.<ext>`: `yt-dlp -f bestaudio` の元コンテナ拡張子（`.webm`, `.m4a` 等）。
+- **埋め込みタグ（`--add-metadata --parse-metadata "uploader:%(album)s" --ffmpeg-location ...`）**:
+  - `TITLE`: 動画タイトル（`title`）
+  - `ARTIST`: チャンネル名（`uploader`）
+  - `ALBUM`: チャンネル名（`uploader`）
+  - `DATE`: 投稿日（`YYYYMMDD`）
+  - `COMMENT` / `PURL`: 動画 URL
+- **完了時置換と Waveform Minibar / Spectrum Analyzer 連動**:
+  - `youtube_cache` フォルダ内には一時 WAV ファイル（`.head20_*.wav` 等）を一切出力しない。ダウンロード中の中間ファイルは先頭ドット付きのステージング名（`.staging_...`）とし、リネーム完了後の正式命名ファイル（`][` を含む）のみをキャッシュ完了品として扱うことで、早出し再生の後半準備スレッドとのロック競合を防ぐ。
+  - 未キャッシュ状態の `yt+https://...` に対する再生以外の波形スキャン呼び出し（`input_flag_playback` なし）はダミー無音を返さず即座に例外で拒否し、`minibar.db` への無音キャッシュ汚染を防ぐ。
+  - ダウンロード完了後、ローカルファイルのタグ・長さを同期的に `metadb` へ取り込んだうえで `playlist_manager::playlist_replace_item` でローカル実体ファイル（`file://...`）へ差し替え、選択・フォーカス通知を再発火する。
+  - 差し替え対象の `video_id` が `yt+https://...` として現在再生中である場合、`output_snd` 側で無停止アップグレード（`arm_seamless_local_track_upgrade`）をセットしたうえで `playlist_execute_default_action` ＋現在位置への `playback_seek` を実行する。`output_snd` はこの切替に伴う `on_flush_changing_track` / `on_flush` / シーク通知を吸収して稼働中の `playsound.exe` および 20 秒後半準備スレッドを維持したまま、foobar2000 側の `Now Playing` のみを実ローカル `.webm` ファイルへ切り替える（これにより Waveform Minibar の高速ネイティブ波形描画および Enhanced Spectrum Analyzer の実音声デコードが即座に開始される）。
+
+### 5.6 段階実装（Phase A / Phase B — 両フェーズ実装済み）
+- **Phase A**: 上記 5.1〜5.5（URL 追加 3 経路・0ms `[QUERYING]` 表示・`[QUEUE]`/`[WAIT]`/`[WAITn]`/`[ETA mm:ss]` 遷移・`yt-dlp` nightly 自動更新・再生優先クローラー・完了即ローカル置換＆波形自動更新・Preferences / メニュートグル）。
+- **Phase B（20秒先行分割再生 / 早出し再生）**:
+  - 未キャッシュ動画の再生開始時、`yt-dlp -f bestaudio --no-playlist -o -` の標準出力を `ffmpeg -i pipe:0 [-ss <offset>] -t 20.000 -vn -acodec pcm_s24le` へパイプ直結（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` による単一ハンドル継承）し、先頭 **20 秒分** の `image.wav` のみを先行生成して 1 本目 `playsound.exe` で即再生開始する（20 秒未満の短い動画は 1 本目で自然終了）。
+  - 20 秒再生中に裏で全量キャッシュ保存（`.webm` 等）と `offset + 20s` 以降の残り区間 WAV 生成を完了させ、**20 秒到達より前に `image.wav` を後半 WAV へ書き換えて待機**する。
+  - 第 1 セグメント終了の **Flying Overlap（既定 `80` ms）手前** 時点では、1 本目の `playsound.exe` を強制終了せず自然終了（exit code 0）に任せたまま、**2 本目の `playsound.exe` を起動して QPC 時計を引き継ぐのみ**とする（`playsound.exe` の強制終了は停止・一時停止・シーク・曲変更・終了時のみ）。

@@ -107,6 +107,9 @@ function Build-ArchTarget {
         'src\plugin\preferences.cpp',
         'src\plugin\playsound_runner.cpp',
         'src\plugin\wav_renderer.cpp',
+        'src\plugin\youtube_utils.cpp',
+        'src\plugin\youtube_manager.cpp',
+        'src\plugin\youtube_input.cpp',
         'src\plugin\output_snd.cpp',
         'src\plugin\main.cpp'
     )

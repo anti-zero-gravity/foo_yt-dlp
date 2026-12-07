@@ -26,3 +26,8 @@
 
 #define IDC_EDIT_REG_STATUS             1014
 #define IDC_BTN_SYNC_REGISTRY           1015
+
+#define IDC_EDIT_YT_DIR                 1016
+#define IDC_BTN_BROWSE_YT_DIR           1017
+#define IDC_LBL_YT_DIR_STATUS           1018
+#define IDC_EDIT_FLYING_MS              1019
