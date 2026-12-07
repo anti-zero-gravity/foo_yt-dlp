@@ -113,9 +113,9 @@
 - `sdk/`: 公式 foobar2000 SDK および WTL ヘッダ展開先
 - `src/plugin/`: `foo_fb2k_playsound.dll` 用 C++ ソース・リソース一式
   - `stdafx.h` (全 28 行): 共通 Win32 / WTL / foobar2000 SDK ヘッダ
-  - `guids.h` (全 120 行): Output・Preferences・各 `cfg_var`（YouTube キャッシュ先・Browser パス・Flying Overlap・`Auto-play on Add` 含む）・YouTube / FFmpeg Media Input / メニュー用 GUID 定義
-  - `resource.h` (全 35 行) / `foo_fb2k_playsound.rc` (全 50 行): Preferences ダイアログリソース定義（`332 × 288` DLU 収容・YouTube キャッシュ先 / Browser パス / Flying Overlap 既定 `210` ms 含む）
-  - `config.h` (全 107 行) / `config.cpp` (全 720 行):
+  - `guids.h` (全 144 行): Output・Preferences・各 `cfg_var`（YouTube キャッシュ先・Browser パス・Flying Overlap・`Auto-play on Add`・`Save to Above Track's Folder` 含む）・YouTube / FFmpeg Media Input / `YT-DLP` サブメニュー用 GUID 定義
+  - `resource.h` (全 35 行) / `foo_fb2k_playsound.rc` (全 50 行): Preferences ダイアログリソース定義（`332 × 288` DLU 収容・2段目 `Sync Registry`・`YouTube` / `WebM Cache:` / `Browser:` / Flying Overlap 既定 `210` ms 含む）
+  - `config.h` (全 108 行) / `config.cpp` (全 785 行):
     - `L18-L148`: UTF-8/UTF-16 変換・パス正規化・DLL モジュールディレクトリ取得ヘルパー
     - `L149-L205`: `resolve_playsound_exe_path`（設定パス → DLL 直下・親フォルダ同梱 `playsound.exe` 解決）
     - `L206-L329`: `resolve_ffmpeg_exe_path`（設定値 → `tools/` → `Path` → WinGet / Scoop / Choco 自動探索）
@@ -144,19 +144,19 @@
     - `L345-L505`: URL 判定・仮クエリ URL（`is_yt_query_placeholder_url` / `extract_yt_query_token`）・動画 ID 抽出・クリップボード複数 URL 抽出
     - `L506-L625`: サニタイズ・`{m}m{ss}s` 時間整形・`{YYMMDD_HHMMSS}_[{id}]...` キャッシュファイル名構築
     - `L626-L781`: キャッシュディレクトリ走査（`][` 必須判定による中間名除外）・`Sleeping`/`ETA`（100%完了行 `00:00` 含む）行パーサ・`parse_ytdlp_flat_json`
-  - `youtube_manager.h` (全 166 行) / `youtube_manager.cpp` (全 1,606 行):
-    - `L75-L165`: ライフサイクル（`on_init_main_thread`/`shutdown`・旧 `.head20_*.wav` 残骸自動掃除）・子プロセス追跡
-    - `L166-L298`: `run_ytdlp_capture`（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 厳格継承パイプ実行）
-    - `L299-L470`: `yt-dlp` nightly 自動取得/起動時更新・URL 展開・`try_get_cached_local_file`
-    - `L471-L895`: 早出しストリームリース管理・再生優先クローラー（`.staging_` 一時出力名・リトライ付き `MoveFileExW` 最終リネーム・完了時ヒント更新）
-    - `L896-L1228`: 動的メタ情報生成・`push_live_info_hint_async`・`replace_playlist_items_async`（再生中 `yt+` トラックのローカル `.webm` 無停止アップグレード連動）・起動時復元・`wait_for_local_file`（20ms 応答周期）
-    - `L1229-L1606`: 0ms `[QUERYING]` 行即時挿入・選択曲直前挿入（先頭選択時は `index 0`・未選択時は末尾）・`Auto-play on Add` 自動再生・仮行非同期展開置換
-  - `youtube_input.cpp` (全 505 行):
+  - `youtube_manager.h` (全 174 行) / `youtube_manager.cpp` (全 1,701 行):
+    - `L75-L195`: ライフサイクル（`on_init_main_thread`/`shutdown`・旧 `.head20_*.wav` 残骸自動掃除）・直上ローカルフォルダ解決ヘルパー・子プロセス追跡
+    - `L196-L328`: `run_ytdlp_capture`（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 厳格継承パイプ実行）
+    - `L329-L535`: `yt-dlp` nightly 自動取得/起動時更新・URL 展開・`try_get_cached_local_file`（直上フォルダ＋既定キャッシュ両対応）・`has_valid_above_track_dir_for_active_selection`
+    - `L536-L960`: 早出しストリームリース管理・再生優先クローラー（`target_save_dir` 対応・`.staging_` 一時出力名・リトライ付き `MoveFileExW` 最終リネーム・完了時ヒント更新）
+    - `L961-L1300`: 動的メタ情報生成・`push_live_info_hint_async`・`replace_playlist_items_async`（再生中 `yt+` トラックのローカル `.webm` 無停止アップグレード連動）・起動時復元・`wait_for_local_file`（20ms 応答周期）
+    - `L1301-L1701`: 0ms `[QUERYING]` 行即時挿入・選択曲直前挿入・`Save to Above Track's Folder` 解決＆フォールバック・`Auto-play on Add` 自動再生・仮行非同期展開置換
+  - `youtube_input.cpp` (全 749 行):
     - `L16-L49`: クリップボード UTF-8 読取・追加トリガ（選択曲直前挿入統一）
     - `L52-L206`: `youtube_input`（キャッシュ済み委譲／再生中ダミー無音供給／未キャッシュ非再生スキャン即拒否）
     - `L209-L262`: `youtube_playlist_loader`（0ms `[QUERYING]` 仮行返却＋非同期展開）
     - `L265-L295`: `youtube_link_resolver`（HTTP 403 時フォールバック）
-    - `L298-L505`: `Add YouTube URL from Clipboard`・`Open URL in Browser`（URL 3 段階解決＋指定/既定ブラウザ起動）・`Auto-play on Add` チェック付きトグル
+    - `L298-L749`: `File` メニュー（3 項目）＋右クリックルート `Add YouTube URL from Clipboard` ＋ `YT-DLP ▶` サブメニュー（`Open URL in Browser` / `Auto-play on Add` / `Save to Above Track's Folder` ＋セパレーター下 `Remove & Send to Recycle Bin` / `Remove & Delete Permanently` 複数ファイル対応）
   - `ffmpeg_media_input.h` (全 34 行) / `ffmpeg_media_input.cpp` (全 602 行):
     - `L118-L145`: `is_ffmpeg_media_extension`（`.ts`, `.m2ts`, `.avi`, `.flv`, `.mov`, `.wmv`, `.vob`, `.rmvb` 等の非標準コンテナ判定）
     - `L147-L295`: `parse_ffmpeg_probe_stderr` / `probe_media_with_ffmpeg`（`ffmpeg -i` ヘッダプローブ解析）

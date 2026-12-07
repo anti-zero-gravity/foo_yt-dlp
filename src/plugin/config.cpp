@@ -17,6 +17,7 @@ cfg_string cfg_youtube_dir(guid_cfg_youtube_dir, "");
 cfg_uint   cfg_flying_overlap_ms(guid_cfg_flying_overlap_ms, kDefaultFlyingOverlapMs);
 cfg_bool   cfg_auto_play_on_add(guid_cfg_auto_play_on_add, true);
 cfg_string cfg_browser_path(guid_cfg_browser_path, "");
+cfg_bool   cfg_save_to_above_dir(guid_cfg_save_to_above_dir, false);
 #endif
 
 std::wstring utf8_to_wide(const char* str) {

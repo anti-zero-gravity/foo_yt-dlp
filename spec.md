@@ -130,9 +130,13 @@
 ### 5.3 Preferences / メニュー設定項目
 1. **YouTube Cache Directory（`WebM Cache`）**: ダウンロードした音声ファイルの保存先フォルダ（空欄時の既定は `<profile>\foo_yt-dlp\youtube_cache`、任意フォルダへ変更可能）。
 2. **Flying Overlap (ms)**: 20秒先行分割再生における後半 WAV への先行切り替え時間（既定 **`210` ms**、範囲 `0–1000` ms）。
-3. **Auto-play on Add**（チェック付きトグル、既定 **ON**）: プレイリスト右クリックメニューおよび `File` メニューに配置し、ON 時は URL 追加と同時に自動で再生（20秒早出し再生）を開始する。
-4. **Open URL in Browser**: プレイリスト右クリックメニューの `Add YouTube URL from Clipboard` と `Auto-play on Add` の間に配置。選択中トラックの URL（パス → 埋め込みタグ `PURL`/`COMMENT`/`WWW`/`URL`/`WEBPAGE` → キャッシュファイル名 `[video_id]` の順で解決）を指定ブラウザ（Preferences の `Browser` 欄が空欄の場合は Windows 既定ブラウザ）で開く（URL なし曲はグレーアウト）。
-5. **`ffmpeg.exe` 自動導入**: Preferences の `Auto / Install` ボタンまたは未検出時ダイアログで、親ウィンドウ（Preferences 等）中央へ短い英語の確認ダイアログ（導入先ディレクトリおよび約 200MB+ 容量を明示）を表示し、承認時のみ公式 essentials ZIP から **`tools\ffmpeg.exe` のみ**を抽出配置する。
+3. **Auto-play on Add**（チェック付きトグル、既定 **ON**）: `File` メニューおよびプレイリスト右クリックの `YT-DLP ▶` サブメニューに配置し、ON 時は URL 追加と同時に自動で再生（20秒早出し再生）を開始する。
+4. **Save to Above Track's Folder**（チェック付きトグル、既定 **OFF**）: `File` メニューおよびプレイリスト右クリックの `YT-DLP ▶` サブメニューに配置（常に切替可能）。ON 時は挿入位置の直上トラック（`insert_pos - 1`）がローカル実体ファイルであれば、その親フォルダへダウンロード音声を保存する（二重ダウンロード防止のため直上フォルダ＋既定 `WebM Cache` の両方を探索）。先頭行（`index 0`）等で直上ローカルフォルダが存在しない場合は既定 `WebM Cache` フォルダへ安全フォールバックする。
+5. **Open URL in Browser**: プレイリスト右クリックの `YT-DLP ▶` サブメニュー先頭に配置（ルート直下は `Add YouTube URL from Clipboard` と `YT-DLP ▶` の 2 行のみ）。選択中トラックの URL（パス → 埋め込みタグ `PURL`/`COMMENT`/`WWW`/`URL`/`WEBPAGE` → キャッシュファイル名 `[video_id]` の順で解決）を指定ブラウザ（Preferences の `Browser` 欄が空欄の場合は Windows 既定ブラウザ）で開く（URL なし曲はグレーアウト）。
+6. **リスト除去＋実ファイル削除（複数ファイル対応、`YT-DLP ▶` 内セパレーター下に配置）**:
+   - **`Remove & Send to Recycle Bin`**: 選択中の複数トラックをプレイリストから除去し、ローカル実ファイルを Windows ごみ箱へ一括移動（再生中トラックを含む場合は先に停止）。
+   - **`Remove & Delete Permanently`**: 確認ダイアログ承認後にプレイリストから除去し、ローカル実ファイルを完全削除（再生中トラックを含む場合は先に停止）。
+7. **`ffmpeg.exe` 自動導入**: Preferences の `Auto / Install` ボタンまたは未検出時ダイアログで、親ウィンドウ（Preferences 等）中央へ短い英語の確認ダイアログ（導入先ディレクトリおよび約 200MB+ 容量を明示）を表示し、承認時のみ公式 essentials ZIP から **`tools\ffmpeg.exe` のみ**を抽出配置する。
 
 ### 5.4 URL 追加経路・0ms 即時表示・進捗遷移・再生優先クローラー
 - **競合コンポーネント**: `foo_youtube` とは YouTube URL の処理が競合するため併用不可（公開時も無効化・削除を案内）。
@@ -152,7 +156,7 @@
   - キュー順番待ち中: **`[QUEUE] 曲名`**
   - 処理着手・JSON/JS 解析中（秒数なし）: **`[WAIT] 曲名`**
   - サイト側要求のスリープ中（`[download] Sleeping X.XX seconds...`）: **`[WAIT5] 曲名`** → **`[WAIT4] 曲名`** → … → **`[WAIT1] 曲名`**
-  - ダウンロード中（`yt-dlp --newline` の `ETA` を読み取り）: **`[ETA mm:ss] 曲名`**（100% 完了行は `[ETA 00:00]`）
+  - ダウンロード中（`yt-dlp --newline` の `%` と経過時間から 1 秒周期で平滑化 ETA を算出）: **`[ETA mm:ss NN%] 曲名`**（100% 完了時は `[ETA 00:00 100%]`）
   - 失敗時: **`[ERROR] 曲名`**
   - `t_filestats` タイムスタンプ更新＋`metadb_io::dispatch_refresh` により、非再生中でもリアルタイムで画面再描画する。
 - **再生優先クローラー**:

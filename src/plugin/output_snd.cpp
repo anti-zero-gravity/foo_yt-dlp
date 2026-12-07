@@ -9,6 +9,7 @@
 #include <SDK/output.h>
 #include <SDK/play_callback.h>
 #include <SDK/playback_control.h>
+#include <SDK/playlist.h>
 
 namespace fb2k_playsound {
 
@@ -224,27 +225,55 @@ public:
         signal_trigger();
     }
 
-    bool arm_seamless_upgrade(const metadb_handle_ptr& local_track, double* out_resume_sec) {
-        if (local_track.is_empty()) return false;
-        if (!m_is_playing_active.load(std::memory_order_acquire) ||
-            m_paused_atomic.load(std::memory_order_acquire)) {
-            return false;
-        }
+    int arm_seamless_upgrade(const metadb_handle_ptr& local_track, size_t playlist_idx, size_t item_idx) {
+        if (local_track.is_empty()) return 0;
+        if (m_paused_atomic.load(std::memory_order_acquire)) return 0;
 
         const uint64_t now = qpc_now();
-        const double cur_pos = current_track_pos_sec(now);
-        {
+        if (m_is_playing_active.load(std::memory_order_acquire)) {
+            const double cur_pos = current_track_pos_sec(now);
             std::lock_guard<std::mutex> g(m_upgrade_mutex);
             m_upgrade_active = true;
-            m_upgrade_awaiting_seek = (cur_pos > 0.05);
+            m_upgrade_needs_new_track_seek = true;
+            m_upgrade_awaiting_seek = true;
             m_upgrade_track = local_track;
             m_upgrade_resume_sec = cur_pos;
             m_upgrade_armed_qpc = now;
+            m_deferred_upgrade_track.release();
+            return 1;
         }
-        if (out_resume_sec) {
-            *out_resume_sec = cur_pos;
+
+        if (m_is_preparing_active.load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> g(m_upgrade_mutex);
+            m_deferred_upgrade_track = local_track;
+            m_deferred_upgrade_pl = playlist_idx;
+            m_deferred_upgrade_idx = item_idx;
+            return 2;
         }
-        return true;
+
+        return 0;
+    }
+
+    bool consume_upgrade_seek_on_new_track(const metadb_handle_ptr& track, double* out_seek_sec) {
+        if (out_seek_sec) *out_seek_sec = 0.0;
+        if (track.is_empty()) return false;
+        const double cur_pos = current_track_pos_sec(qpc_now());
+        std::lock_guard<std::mutex> g(m_upgrade_mutex);
+        if (!m_upgrade_active || !m_upgrade_needs_new_track_seek ||
+            m_upgrade_track.is_empty() || track != m_upgrade_track) {
+            return false;
+        }
+        m_upgrade_needs_new_track_seek = false;
+        m_upgrade_resume_sec = cur_pos;
+        if (cur_pos > 0.05) {
+            m_upgrade_awaiting_seek = true;
+            if (out_seek_sec) *out_seek_sec = cur_pos;
+            return true;
+        }
+        m_upgrade_awaiting_seek = false;
+        m_upgrade_active = false;
+        m_upgrade_track.release();
+        return false;
     }
 
 protected:
@@ -261,11 +290,12 @@ protected:
     void on_update() override {
         const uint64_t now = qpc_now();
 
-        // 0. Expire stale seamless-upgrade arm after 3s safety window
+        // 0. Expire stale seamless-upgrade arm after 5s safety window
         {
             std::lock_guard<std::mutex> g(m_upgrade_mutex);
-            if (m_upgrade_active && qpc_elapsed_sec(m_upgrade_armed_qpc, now) >= 3.0) {
+            if (m_upgrade_active && qpc_elapsed_sec(m_upgrade_armed_qpc, now) >= 5.0) {
                 m_upgrade_active = false;
+                m_upgrade_needs_new_track_seek = false;
                 m_upgrade_awaiting_seek = false;
                 m_upgrade_track.release();
             }
@@ -288,6 +318,12 @@ protected:
                 cb_track = m_fallback_track;
                 has_cb_track = cb_track.is_valid();
             }
+        }
+
+        // Guard against on_playback_new_track(local_handle) arriving before on_flush_changing_track()
+        if (has_cb_track && is_seamless_upgrade_track(cb_track)) {
+            m_current_track = cb_track;
+            has_cb_track = false;
         }
 
         // Authoritative audible track sync: handles skips to already pre-opened tracks,
@@ -387,11 +423,13 @@ protected:
                 if (m_paused) {
                     if (m_runner) m_runner->stop();
                     m_state = PlayState::Paused;
+                    m_is_preparing_active.store(false, std::memory_order_release);
                     m_is_playing_active.store(false, std::memory_order_release);
                 } else {
                     const uint64_t effective_start_qpc = launch_qpc ? launch_qpc : now;
                     start_clock_at(effective_start_qpc);
                     m_state = PlayState::Playing;
+                    m_is_preparing_active.store(false, std::memory_order_release);
                     m_is_playing_active.store(true, std::memory_order_release);
                     if (is_partial_head && m_current_track.is_valid()) {
                         m_head_segment_start_qpc = effective_start_qpc;
@@ -405,10 +443,43 @@ protected:
                         m_head_segment_start_qpc = 0;
                         m_head_segment_dur_sec = 0.0;
                     }
+
+                    // Fire deferred seamless upgrade if full .webm finished while Preparing
+                    metadb_handle_ptr def_track;
+                    size_t def_pl = pfc_infinite;
+                    size_t def_idx = pfc_infinite;
+                    {
+                        std::lock_guard<std::mutex> g(m_upgrade_mutex);
+                        if (m_deferred_upgrade_track.is_valid()) {
+                            def_track = m_deferred_upgrade_track;
+                            def_pl = m_deferred_upgrade_pl;
+                            def_idx = m_deferred_upgrade_idx;
+                            m_deferred_upgrade_track.release();
+                            m_upgrade_active = true;
+                            m_upgrade_needs_new_track_seek = true;
+                            m_upgrade_awaiting_seek = true;
+                            m_upgrade_track = def_track;
+                            m_upgrade_resume_sec = current_track_pos_sec(now);
+                            m_upgrade_armed_qpc = now;
+                        }
+                    }
+                    if (def_track.is_valid() && def_pl != pfc_infinite && def_idx != pfc_infinite) {
+                        fb2k::inMainThread([def_pl, def_idx]() {
+                            try {
+                                auto pm = playlist_manager::get();
+                                if (def_pl < pm->get_playlist_count() &&
+                                    def_idx < pm->playlist_get_item_count(def_pl)) {
+                                    pm->playlist_execute_default_action(def_pl, def_idx);
+                                }
+                            } catch (...) {
+                            }
+                        });
+                    }
                 }
             } else if (prep_res == -1) {
                 join_prep_thread();
                 m_rendered_duration_sec = 0.0;
+                m_is_preparing_active.store(false, std::memory_order_release);
                 m_is_playing_active.store(false, std::memory_order_release);
                 if (m_paused) {
                     m_state = PlayState::Paused;
@@ -846,12 +917,15 @@ private:
     }
 
     void cancel_prepare_and_stop_audio() {
+        m_is_preparing_active.store(false, std::memory_order_release);
         m_is_playing_active.store(false, std::memory_order_release);
         {
             std::lock_guard<std::mutex> g(m_upgrade_mutex);
             m_upgrade_active = false;
+            m_upgrade_needs_new_track_seek = false;
             m_upgrade_awaiting_seek = false;
             m_upgrade_track.release();
+            m_deferred_upgrade_track.release();
         }
         m_upgraded_during_head = false;
         m_head_segment_start_qpc = 0;
@@ -1008,6 +1082,7 @@ private:
         m_prep_is_partial_head.store(false, std::memory_order_release);
         m_prep_result.store(0, std::memory_order_release);
         m_state = PlayState::Preparing;
+        m_is_preparing_active.store(true, std::memory_order_release);
 
         std::lock_guard<std::mutex> g(m_prep_mutex);
         m_prep_thread = std::thread([this, track, offset = m_active_offset_sec, mode, target_wav, playsound_exe, ffmpeg_exe, affinity_arg]() {
@@ -1130,15 +1205,20 @@ private:
     std::atomic<bool> m_prep_is_partial_head{false};
     std::thread m_prep_thread;
 
+    std::atomic<bool> m_is_preparing_active{false};
     std::atomic<bool> m_is_playing_active{false};
     std::atomic<bool> m_paused_atomic{false};
     mutable std::mutex m_upgrade_mutex;
     bool m_upgrade_active = false;
+    bool m_upgrade_needs_new_track_seek = false;
     bool m_upgrade_awaiting_seek = false;
     bool m_upgraded_during_head = false;
     metadb_handle_ptr m_upgrade_track;
     double m_upgrade_resume_sec = 0.0;
     uint64_t m_upgrade_armed_qpc = 0;
+    metadb_handle_ptr m_deferred_upgrade_track;
+    size_t m_deferred_upgrade_pl = pfc_infinite;
+    size_t m_deferred_upgrade_idx = pfc_infinite;
 
     // Phase B 20s early-play seam handoff state
     std::mutex m_seam_mutex;
@@ -1169,11 +1249,31 @@ public:
     void on_playback_starting(play_control::t_track_command, bool) override {}
 
     void on_playback_new_track(metadb_handle_ptr p_track) override {
-        std::lock_guard<std::mutex> g(bridge().mutex);
-        bridge().last_cb_track = p_track;
-        const uint64_t seq = ++bridge().cb_track_seq;
-        if (bridge().active_output) {
-            bridge().active_output->on_main_thread_new_track(p_track, seq);
+        double upgrade_seek_sec = -1.0;
+        {
+            std::lock_guard<std::mutex> g(bridge().mutex);
+            bridge().last_cb_track = p_track;
+            const uint64_t seq = ++bridge().cb_track_seq;
+            if (bridge().active_output) {
+                bridge().active_output->on_main_thread_new_track(p_track, seq);
+                double s = 0.0;
+                if (bridge().active_output->consume_upgrade_seek_on_new_track(p_track, &s)) {
+                    upgrade_seek_sec = s;
+                }
+            }
+        }
+        if (upgrade_seek_sec > 0.05) {
+            FB2K_console_formatter() << "foo_yt-dlp: Seamless upgrade -> local file @ "
+                                     << pfc::format_float(upgrade_seek_sec, 0, 2) << "s";
+            fb2k::inMainThread([upgrade_seek_sec]() {
+                try {
+                    auto pc = playback_control::get();
+                    if (pc->is_playing() && !pc->is_paused()) {
+                        pc->playback_seek(upgrade_seek_sec);
+                    }
+                } catch (...) {
+                }
+            });
         }
     }
 
@@ -1210,10 +1310,13 @@ void shutdown_active_output_on_quit() {
     bridge().last_cb_track.release();
 }
 
-bool arm_seamless_local_track_upgrade(const metadb_handle_ptr& local_track, double* out_resume_sec) {
+int arm_seamless_local_track_upgrade(
+    const metadb_handle_ptr& local_track,
+    size_t playlist_idx,
+    size_t item_idx) {
     std::lock_guard<std::mutex> g(bridge().mutex);
-    if (!bridge().active_output) return false;
-    return bridge().active_output->arm_seamless_upgrade(local_track, out_resume_sec);
+    if (!bridge().active_output) return 0;
+    return bridge().active_output->arm_seamless_upgrade(local_track, playlist_idx, item_idx);
 }
 
 } // namespace fb2k_playsound

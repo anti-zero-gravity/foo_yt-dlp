@@ -57,7 +57,13 @@ public:
     std::wstring ensure_registered_and_queued(const std::string& video_id, const std::string& watch_url);
 
     // Non-blocking lookup for an already completed local cached audio file
-    bool try_get_cached_local_file(const std::string& video_id, std::wstring& out_local_path);
+    bool try_get_cached_local_file(
+        const std::string& video_id,
+        std::wstring& out_local_path,
+        const std::wstring& extra_dir = L"");
+
+    // Returns true if the active playlist's insertion point has a valid local track folder directly above it
+    bool has_valid_above_track_dir_for_active_selection();
 
     // Ensure yt-dlp.exe is downloaded / ready for direct streaming (interruptible)
     bool ensure_ytdlp_exe_ready(
@@ -88,7 +94,8 @@ public:
     void expand_placeholder_url_async(
         const std::string& query_token,
         const std::string& raw_url,
-        bool want_autoplay);
+        bool want_autoplay,
+        const std::wstring& preferred_save_dir = L"");
 
     // Phase B hook point: invoked once partial stream crosses split-playback threshold (no-op in Phase A)
     void on_partial_threshold_reached(
@@ -108,6 +115,7 @@ private:
         int                  wait_seconds = 0;
         std::string          eta_text;
         std::wstring         local_path;
+        std::wstring         target_save_dir;
         std::string          error_text;
         bool                 in_progress = false;
     };
@@ -160,7 +168,11 @@ private:
 };
 
 // Bridge into active output_snd instance (defined in output_snd.cpp):
-// arms seamless upgrade from playing yt+https://... to finalized local .webm without stopping playsound.exe.
-bool arm_seamless_local_track_upgrade(const metadb_handle_ptr& local_track, double* out_resume_sec);
+// arms seamless upgrade from playing/preparing yt+https://... to finalized local .webm without stopping playsound.exe.
+// Returns 1 if armed immediately, 2 if deferred until Playing, 0 otherwise.
+int arm_seamless_local_track_upgrade(
+    const metadb_handle_ptr& local_track,
+    size_t playlist_idx,
+    size_t item_idx);
 
 } // namespace fb2k_playsound

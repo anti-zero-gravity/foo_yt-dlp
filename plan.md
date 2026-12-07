@@ -838,3 +838,27 @@ cfg_string cfg_affinity_mask(guid_cfg_affinity_mask, "0");
 **新コード（`main.cpp` / `preferences.cpp` / `output_snd.cpp` / `config.cpp` / `foo_fb2k_playsound.rc`）**:
 - 表示名を **`YT-DLP Audio Bridge`**（出力デバイス `YT-DLP Audio Bridge (playsound.exe)`）、プロファイル既定フォルダを **`profile\foo_yt-dlp`**（`tools` / `youtube_cache`）へ統一。
 - `Windows Sound Alias Registry`（`Sync Registry`）を 2 段目（`WAV Output Directory` 直下）へ移動し、最下段見出しを **`YouTube`**、1行目を **`WebM Cache:`**（キューバナー `YouTube WebM cache directory (blank = default)`）へ整理。
+
+---
+
+## 18. 改修履歴（Rev.16: 右クリック `YT-DLP ▶` サブメニュー化 ＋ `Save to Above Track's Folder` 実装）
+
+**旧コード（`youtube_input.cpp` / `youtube_manager.cpp`: ルート直下 3 行、保存先は既定 `WebM Cache` 固定）**:
+- `youtube_clipboard_contextmenu`: ルート直下に 3 項目を並列配置。
+- `run_download_for_id()`: 常に `get_effective_youtube_dir_w()` へ保存。
+
+**新コード（`youtube_input.cpp` / `youtube_manager.cpp` / `config.cpp`）**:
+- ルート直下は `Add YouTube URL from Clipboard` と `YT-DLP ▶`（`contextmenu_group_popup_factory`）の 2 行へスリム化し、`YT-DLP ▶` 配下に `Open URL in Browser` / `Auto-play on Add` / `Save to Above Track's Folder`（直上ローカル曲無し時は `FLAG_DISABLED_GRAYED`）を配置。
+- `EntryRecord::target_save_dir` を追加し、`cfg_save_to_above_dir` が ON かつ `insert_pos - 1` がローカル実体ファイルならその親フォルダへ保存（不可時は既定 `WebM Cache` へ安全フォールバック、キャッシュ探索は両フォルダ対応）。
+
+---
+
+## 19. 改修履歴（Rev.17: 波形無停止アップグレード競合＆再入クラッシュ修正・長時間動画 ETA 平滑化・セパレーター付き削除 2 コマンド追加）
+
+- **波形アップグレード競合＆再入クラッシュ修正（`output_snd.cpp` / `youtube_manager.cpp`）**:
+  - `playlist_execute_default_action` 直後の即時 `playback_seek` を廃止し、`on_playback_new_track(local_handle)` で検知後に `fb2k::inMainThread` へ遅延シーク（`uBugCheck` 再入クラッシュ解消）。
+  - `PlayState::Preparing` 中の高速完了を保留して `Playing` 遷移直後に自動発火、`has_cb_track` のガード追加、`add_hint_forced(local_handle, info, stats, true)` による曲長即時確定。
+- **長時間動画 ETA パカパカ解消（`youtube_manager.cpp`）**:
+  - 進捗更新を `200ms` → `1000ms`（1 Hz）へ抑制し、単調進捗 `%`＋累積経過時間 EMA 平滑化による `[ETA mm:ss NN%]` 表示へ変更。
+- **リスト除去＋実ファイル削除 2 コマンド（`guids.h` / `youtube_input.cpp`）**:
+  - `YT-DLP ▶` 内に `contextmenu_group_factory` サブグループ（セパレーター）を設け、`Remove & Send to Recycle Bin`（`SHFileOperationW` + `FOF_ALLOWUNDO`）および `Remove & Delete Permanently`（中央確認ダイアログ＋`DeleteFileW`）を複数ファイル対応で実装。`Save to Above Track's Folder` のグレーアウトを解除。

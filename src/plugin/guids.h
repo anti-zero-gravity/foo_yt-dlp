@@ -117,4 +117,46 @@ inline constexpr GUID guid_contextmenu_open_url_browser = {
     0xe9f64b7a, 0xa7fd, 0x4e26, { 0xd3, 0x80, 0x19, 0x6b, 0x2f, 0xe7, 0xa5, 0x93 }
 };
 
+// cfg_var: Save YouTube audio into the folder of the track directly above insertion point (default false)
+// {FA075C8B-B80E-4F37-E491-2A7C30F8B6A4}
+inline constexpr GUID guid_cfg_save_to_above_dir = {
+    0xfa075c8b, 0xb80e, 0x4f37, { 0xe4, 0x91, 0x2a, 0x7c, 0x30, 0xf8, 0xb6, 0xa4 }
+};
+
+// Playlist context menu popup group GUID ("YT-DLP")
+// {0B186D9C-C91F-4048-F5A2-3B8D4109C7B5}
+inline constexpr GUID guid_contextmenu_group_ytdlp = {
+    0x0b186d9c, 0xc91f, 0x4048, { 0xf5, 0xa2, 0x3b, 0x8d, 0x41, 0x09, 0xc7, 0xb5 }
+};
+
+// Main menu command GUID ("Save to Above Track's Folder")
+// {1C297EAD-DA20-4159-86B3-4C9E521AD8C6}
+inline constexpr GUID guid_mainmenu_toggle_save_above = {
+    0x1c297ead, 0xda20, 0x4159, { 0x86, 0xb3, 0x4c, 0x9e, 0x52, 0x1a, 0xd8, 0xc6 }
+};
+
+// Playlist context menu command GUID ("Save to Above Track's Folder")
+// {2D3A8FBE-EB31-426A-97C4-5DAF632BE9D7}
+inline constexpr GUID guid_contextmenu_toggle_save_above = {
+    0x2d3a8fbe, 0xeb31, 0x426a, { 0x97, 0xc4, 0x5d, 0xaf, 0x63, 0x2b, 0xe9, 0xd7 }
+};
+
+// Playlist context menu subgroup GUID inside "YT-DLP" (creates separator above delete items)
+// {3E4B90CF-FC42-437B-A8D5-6EB0743CFA08}
+inline constexpr GUID guid_contextmenu_group_ytdlp_delete = {
+    0x3e4b90cf, 0xfc42, 0x437b, { 0xa8, 0xd5, 0x6e, 0xb0, 0x74, 0x3c, 0xfa, 0x08 }
+};
+
+// Playlist context menu command GUID ("Remove & Send to Recycle Bin")
+// {4F5CA1D0-0D53-448C-B9E6-7FC1854D0B19}
+inline constexpr GUID guid_contextmenu_remove_recycle = {
+    0x4f5ca1d0, 0x0d53, 0x448c, { 0xb9, 0xe6, 0x7f, 0xc1, 0x85, 0x4d, 0x0b, 0x19 }
+};
+
+// Playlist context menu command GUID ("Remove & Delete Permanently")
+// {506DB2E1-1E64-459D-CAF7-80D2965E1C2A}
+inline constexpr GUID guid_contextmenu_remove_delete_perm = {
+    0x506db2e1, 0x1e64, 0x459d, { 0xca, 0xf7, 0x80, 0xd2, 0x96, 0x5e, 0x1c, 0x2a }
+};
+
 } // namespace fb2k_playsound
