@@ -200,7 +200,7 @@ private:
         if (!detected.empty()) {
             SetItemUtf8(IDC_EDIT_FFMPEG_PATH, wide_to_utf8(detected));
             std::wstring msg = L"Detected ffmpeg.exe:\n" + detected;
-            show_centered_messagebox(*this, msg.c_str(), L"YT-DLP Audio Bridge: FFmpeg Auto-Detected", MB_OK | MB_ICONINFORMATION);
+            show_centered_messagebox(*this, msg.c_str(), L"yt-dlp Audio Bridge: FFmpeg Auto-Detected", MB_OK | MB_ICONINFORMATION);
             return;
         }
 
@@ -209,9 +209,9 @@ private:
         std::wstring status_msg;
         if (install_ffmpeg_interactive(*this, tools_dir, installed_path, status_msg)) {
             SetItemUtf8(IDC_EDIT_FFMPEG_PATH, wide_to_utf8(installed_path));
-            show_centered_messagebox(*this, status_msg.c_str(), L"YT-DLP Audio Bridge: FFmpeg Ready", MB_OK | MB_ICONINFORMATION);
+            show_centered_messagebox(*this, status_msg.c_str(), L"yt-dlp Audio Bridge: FFmpeg Ready", MB_OK | MB_ICONINFORMATION);
         } else if (!status_msg.empty()) {
-            show_centered_messagebox(*this, status_msg.c_str(), L"YT-DLP Audio Bridge: FFmpeg Setup", MB_OK | MB_ICONWARNING);
+            show_centered_messagebox(*this, status_msg.c_str(), L"yt-dlp Audio Bridge: FFmpeg Setup", MB_OK | MB_ICONWARNING);
         }
         UpdatePreviewLabels();
     }
@@ -255,9 +255,9 @@ private:
         if (sync_sound_alias_registry(target_wav, &updated, &err)) {
             UpdatePreviewLabels();
             std::wstring msg = (updated ? L"Registry updated to:\n" : L"Registry already matches:\n") + target_wav;
-            show_centered_messagebox(*this, msg.c_str(), L"YT-DLP Audio Bridge: Registry Sync", MB_OK | MB_ICONINFORMATION);
+            show_centered_messagebox(*this, msg.c_str(), L"yt-dlp Audio Bridge: Registry Sync", MB_OK | MB_ICONINFORMATION);
         } else {
-            show_centered_messagebox(*this, err.c_str(), L"YT-DLP Audio Bridge: Registry Sync Failed", MB_OK | MB_ICONERROR);
+            show_centered_messagebox(*this, err.c_str(), L"yt-dlp Audio Bridge: Registry Sync Failed", MB_OK | MB_ICONERROR);
         }
     }
 
@@ -361,7 +361,7 @@ private:
 class preferences_page_fb2k_playsound : public preferences_page_impl<CFb2kPlaysoundPreferences> {
 public:
     const char* get_name() override {
-        return "YT-DLP Audio Bridge";
+        return "yt-dlp Audio Bridge";
     }
     GUID get_guid() override {
         return guid_prefs_fb2k_playsound;

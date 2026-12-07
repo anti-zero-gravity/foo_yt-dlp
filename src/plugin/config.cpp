@@ -424,7 +424,7 @@ bool install_ffmpeg_interactive(
     std::wstring prompt =
         L"Install ffmpeg.exe (~200MB+) to:\n" + tools_dir + L"\n\nContinue?";
 
-    if (show_centered_messagebox(parent_wnd, prompt.c_str(), L"YT-DLP Audio Bridge: Install FFmpeg", MB_YESNO | MB_ICONQUESTION) != IDYES) {
+    if (show_centered_messagebox(parent_wnd, prompt.c_str(), L"yt-dlp Audio Bridge: Install FFmpeg", MB_YESNO | MB_ICONQUESTION) != IDYES) {
         out_status_msg = L"FFmpeg installation cancelled by user.";
         return false;
     }
@@ -766,6 +766,21 @@ std::wstring get_effective_browser_exe_w(const char* override_utf8) {
 
 std::wstring get_ytdlp_exe_path_w() {
     return join_path_w(join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"foo_yt-dlp"), L"tools"), L"yt-dlp.exe");
+}
+
+std::wstring fb2k_location_to_local_native_path_w(const char* p_path) {
+    if (!p_path || !*p_path) return {};
+    if (_strnicmp(p_path, "http://", 7) == 0 ||
+        _strnicmp(p_path, "https://", 8) == 0 ||
+        _strnicmp(p_path, "yt+", 3) == 0 ||
+        _strnicmp(p_path, "unpack://", 9) == 0) {
+        return {};
+    }
+    pfc::string8 display;
+    filesystem::g_get_display_path(p_path, display);
+    std::string s = display.c_str();
+    if (s.rfind("file://", 0) == 0) s = s.substr(7);
+    return utf8_to_wide(s);
 }
 
 uint32_t get_effective_flying_overlap_ms() {

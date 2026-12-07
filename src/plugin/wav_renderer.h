@@ -19,12 +19,6 @@ bool delete_file_with_retry(const std::wstring& path, int max_attempts = 40, DWO
 bool ensure_directory_exists(const std::wstring& dir_path);
 bool has_loop_audio_extension(const std::wstring& path);
 bool read_wav_duration_seconds(const std::wstring& wav_path, double& out_seconds);
-bool read_wav_all_samples_float(
-    const std::wstring& wav_path,
-    std::vector<float>& out_samples,
-    uint32_t& out_sample_rate,
-    uint32_t& out_channels,
-    uint32_t& out_channel_mask);
 std::wstring quote_win32_arg(const std::wstring& arg);
 std::wstring build_ffmpeg_command_line(const FfmpegRenderRequest& req);
 

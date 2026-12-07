@@ -24,20 +24,7 @@ constexpr int kMaxPriorityWorkers = 3;
 
 std::wstring resolve_local_parent_dir_for_item(const metadb_handle_ptr& item) {
     if (item.is_empty()) return {};
-    const char* p = item->get_path();
-    if (!p || !*p) return {};
-    if (is_youtube_url(p) ||
-        _strnicmp(p, "http://", 7) == 0 ||
-        _strnicmp(p, "https://", 8) == 0 ||
-        _strnicmp(p, "yt+", 3) == 0 ||
-        _strnicmp(p, "unpack://", 9) == 0) {
-        return {};
-    }
-    pfc::string8 display;
-    filesystem::g_get_display_path(p, display);
-    std::string s = display.c_str();
-    if (s.rfind("file://", 0) == 0) s = s.substr(7);
-    std::wstring native = utf8_to_wide(s);
+    std::wstring native = fb2k_location_to_local_native_path_w(item->get_path());
     if (native.empty()) return {};
     std::wstring parent = get_parent_dir_w(native);
     return (!parent.empty() && dir_exists_w(parent)) ? parent : std::wstring();
@@ -101,16 +88,6 @@ YoutubeManager& YoutubeManager::instance() {
     return s_instance;
 }
 
-void YoutubeManager::on_partial_threshold_reached(
-    const std::string& video_id,
-    const std::wstring& part_path,
-    double reached_seconds) {
-    // Phase B hook point for 40s split-playback (intentionally no-op in Phase A)
-    (void)video_id;
-    (void)part_path;
-    (void)reached_seconds;
-}
-
 void YoutubeManager::cleanup_temp_head_wavs() {
     std::wstring cache_dir = get_effective_youtube_dir_w();
     if (cache_dir.empty()) return;
@@ -153,7 +130,6 @@ void YoutubeManager::shutdown() {
             }
         }
     }
-    cleanup_temp_head_wavs();
 }
 
 void YoutubeManager::track_active_process(HANDLE hProc) {
@@ -512,29 +488,6 @@ bool YoutubeManager::try_get_cached_local_file(
         return true;
     }
     return false;
-}
-
-bool YoutubeManager::has_valid_above_track_dir_for_active_selection() {
-    try {
-        auto pm = playlist_manager::get();
-        const t_size pl = pm->get_active_playlist();
-        if (pl == pfc_infinite) return false;
-        const t_size item_count = pm->playlist_get_item_count(pl);
-        if (item_count == 0) return false;
-
-        t_size insert_pos = item_count;
-        pfc::bit_array_bittable sel_mask(item_count);
-        pm->playlist_get_selection_mask(pl, sel_mask);
-        for (t_size i = 0; i < item_count; ++i) {
-            if (sel_mask[i]) {
-                insert_pos = i;
-                break;
-            }
-        }
-        return !resolve_above_track_dir_w(pm, pl, insert_pos).empty();
-    } catch (...) {
-        return false;
-    }
 }
 
 void YoutubeManager::acquire_early_stream_slot(const std::string& video_id) {

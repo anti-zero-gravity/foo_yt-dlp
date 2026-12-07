@@ -40,7 +40,7 @@ void trigger_add_from_clipboard(bool insert_before_selection) {
         ::MessageBoxW(
             core_api::get_main_window(),
             L"No YouTube URL was found in the clipboard.\nCopy a YouTube video or playlist URL first.",
-            L"YT-DLP Audio Bridge: Add YouTube URL",
+            L"yt-dlp Audio Bridge: Add YouTube URL",
             MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -191,7 +191,7 @@ public:
     }
 
     static GUID g_get_guid() { return guid_input_youtube; }
-    static const char* g_get_name() { return "YT-DLP Audio Bridge YouTube"; }
+    static const char* g_get_name() { return "yt-dlp Audio Bridge YouTube"; }
 
 private:
     static constexpr uint32_t kDummySampleRate = 48000;
@@ -456,7 +456,7 @@ static contextmenu_item_factory_t<youtube_clipboard_contextmenu_root> g_youtube_
 static contextmenu_group_popup_factory g_ytdlp_contextmenu_group(
     guid_contextmenu_group_ytdlp,
     contextmenu_groups::root,
-    "YT-DLP");
+    "yt-dlp");
 
 class youtube_ytdlp_submenu : public contextmenu_item_simple {
 public:
@@ -555,20 +555,7 @@ static contextmenu_item_factory_t<youtube_ytdlp_submenu> g_youtube_ytdlp_submenu
 
 std::wstring track_to_local_native_path_w(const metadb_handle_ptr& track) {
     if (track.is_empty()) return {};
-    const char* p = track->get_path();
-    if (!p || !*p) return {};
-    if (is_youtube_url(p) ||
-        _strnicmp(p, "http://", 7) == 0 ||
-        _strnicmp(p, "https://", 8) == 0 ||
-        _strnicmp(p, "yt+", 3) == 0 ||
-        _strnicmp(p, "unpack://", 9) == 0) {
-        return {};
-    }
-    pfc::string8 display;
-    filesystem::g_get_display_path(p, display);
-    std::string s = display.c_str();
-    if (s.rfind("file://", 0) == 0) s = s.substr(7);
-    std::wstring native = utf8_to_wide(s);
+    std::wstring native = fb2k_location_to_local_native_path_w(track->get_path());
     return (!native.empty() && file_exists_w(native)) ? native : std::wstring();
 }
 
@@ -602,7 +589,7 @@ void remove_tracks_and_delete_files(metadb_handle_list_cref p_data, bool permane
         if (show_centered_messagebox(
                 core_api::get_main_window(),
                 msg.c_str(),
-                L"YT-DLP Audio Bridge: Delete Permanently",
+                L"yt-dlp Audio Bridge: Delete Permanently",
                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
             return;
         }

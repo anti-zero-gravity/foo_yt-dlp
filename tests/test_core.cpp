@@ -538,29 +538,18 @@ void test_youtube_utils(const std::wstring& tmp_dir) {
     CHECK(pct100 >= 99.9);
     CHECK(eta100 == "00:00");
 
-    // read_wav_duration_seconds & read_wav_all_samples_float test using a 0.5s 48kHz 2ch 24-bit WAV
+    // read_wav_duration_seconds test using a 0.5s 48kHz 2ch 24-bit WAV
     std::wstring dur_wav = join_path_w(tmp_dir, L"dur_probe.wav");
     {
         Pcm24WavWriter w;
         CHECK(w.open(dur_wav, 48000, 2));
         std::vector<float> samples(24000 * 2, 0.0f);
-        samples[0] = 0.5f;
-        samples[1] = -0.25f;
         CHECK(w.write_samples(samples.data(), samples.size()));
         CHECK(w.finalize());
     }
     double measured_dur = 0.0;
     CHECK(read_wav_duration_seconds(dur_wav, measured_dur));
     CHECK(measured_dur > 0.49 && measured_dur < 0.51);
-
-    std::vector<float> loaded_samples;
-    uint32_t loaded_srate = 0, loaded_ch = 0, loaded_mask = 0;
-    CHECK(read_wav_all_samples_float(dur_wav, loaded_samples, loaded_srate, loaded_ch, loaded_mask));
-    CHECK(loaded_srate == 48000);
-    CHECK(loaded_ch == 2);
-    CHECK(loaded_samples.size() == 24000 * 2);
-    CHECK(std::fabs(loaded_samples[0] - 0.5f) < 1e-5f);
-    CHECK(std::fabs(loaded_samples[1] - (-0.25f)) < 1e-5f);
 }
 
 void test_ffmpeg_media_input() {

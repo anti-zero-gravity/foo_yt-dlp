@@ -149,7 +149,7 @@ public:
     }
 
     static void g_enum_devices(output_device_enum_callback& p_callback) {
-        p_callback.on_device(guid_device_fb2k_playsound, "YT-DLP Audio Bridge (playsound.exe)");
+        p_callback.on_device(guid_device_fb2k_playsound, "yt-dlp Audio Bridge (playsound.exe)");
     }
 
     static GUID g_get_guid() {
@@ -157,7 +157,7 @@ public:
     }
 
     static const char* g_get_name() {
-        return "YT-DLP Audio Bridge (playsound.exe)";
+        return "yt-dlp Audio Bridge (playsound.exe)";
     }
 
     static bool g_advanced_settings_query() { return false; }
@@ -1087,7 +1087,7 @@ private:
         std::lock_guard<std::mutex> g(m_prep_mutex);
         m_prep_thread = std::thread([this, track, offset = m_active_offset_sec, mode, target_wav, playsound_exe, ffmpeg_exe, affinity_arg]() {
             if (playsound_exe.empty() || !file_exists_w(playsound_exe)) {
-                FB2K_console_formatter() << "foo_yt-dlp: playsound.exe not found! Check Preferences > Tools > YT-DLP Audio Bridge.";
+                FB2K_console_formatter() << "foo_yt-dlp: playsound.exe not found! Check Preferences > Tools > yt-dlp Audio Bridge.";
                 m_prep_result.store(-1, std::memory_order_release);
                 signal_trigger();
                 return;

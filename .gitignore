@@ -1,6 +1,7 @@
 # Intermediate build objects, static libs, PDBs, and helper batch files
 /build/*
 !/build/playsound.exe
+/dist/
 
 # Extracted third-party foobar2000 SDK & WTL headers
 /sdk/

@@ -4,9 +4,9 @@
 #include "youtube_manager.h"
 
 DECLARE_COMPONENT_VERSION(
-    "YT-DLP Audio Bridge",
-    "0.2.0",
-    "YT-DLP Audio Bridge (foo_yt-dlp.dll)\n"
+    "yt-dlp Audio Bridge",
+    "1.0.0",
+    "yt-dlp Audio Bridge (foo_yt-dlp.dll)\n"
     "Direct yt-dlp YouTube integration, FFmpeg media audio decoder, and 24-bit PCM WAV (pcm_s24le) + playsound.exe output bridge for foobar2000 v2.0+.");
 
 VALIDATE_COMPONENT_FILENAME("foo_yt-dlp.dll");

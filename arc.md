@@ -115,14 +115,14 @@
   - `stdafx.h` (全 28 行): 共通 Win32 / WTL / foobar2000 SDK ヘッダ
   - `guids.h` (全 144 行): Output・Preferences・各 `cfg_var`（YouTube キャッシュ先・Browser パス・Flying Overlap・`Auto-play on Add`・`Save to Above Track's Folder` 含む）・YouTube / FFmpeg Media Input / `YT-DLP` サブメニュー用 GUID 定義
   - `resource.h` (全 35 行) / `foo_fb2k_playsound.rc` (全 50 行): Preferences ダイアログリソース定義（`332 × 288` DLU 収容・2段目 `Sync Registry`・`YouTube` / `WebM Cache:` / `Browser:` / Flying Overlap 既定 `210` ms 含む）
-  - `config.h` (全 108 行) / `config.cpp` (全 785 行):
+  - `config.h` (全 109 行) / `config.cpp` (全 800 行):
     - `L18-L148`: UTF-8/UTF-16 変換・パス正規化・DLL モジュールディレクトリ取得ヘルパー
     - `L149-L205`: `resolve_playsound_exe_path`（設定パス → DLL 直下・親フォルダ同梱 `playsound.exe` 解決）
     - `L206-L329`: `resolve_ffmpeg_exe_path`（設定値 → `tools/` → `Path` → WinGet / Scoop / Choco 自動探索）
     - `L330-L475`: `show_centered_messagebox`（`WH_CBT` フックによる親ウィンドウ中央表示）・`install_ffmpeg_interactive`（短い英語確認ダイアログ＆公式 ZIP から `tools\ffmpeg.exe` のみ単体抽出配置）
     - `L476-L540`: `format_affinity_summary` / `format_affinity_arg_for_playsound`（10進/16進 CPU マスク解析・既定 `2` フォールバック）
     - `L541-L625`: `read_sound_alias_registry` / `sync_sound_alias_registry`（`Notification.Looping.Call10\.Current` 読み書き・差分更新）
-    - `L626-L720`: foobar2000 `cfg_var` 実効パス解決ラッパー群（`open_url_in_browser`, `get_effective_browser_exe_w`, `get_next_wav_path_w`, `get_effective_youtube_dir_w`, `get_ytdlp_exe_path_w`, `get_effective_flying_overlap_ms` 既定 `210` ms 含む）
+    - `L626-L800`: foobar2000 `cfg_var` 実効パス解決ラッパー群（`fb2k_location_to_local_native_path_w`, `open_url_in_browser`, `get_effective_browser_exe_w`, `get_next_wav_path_w`, `get_effective_youtube_dir_w`, `get_ytdlp_exe_path_w`, `get_effective_flying_overlap_ms` 既定 `210` ms 含む）
   - `preferences.cpp` (全 376 行):
     - `L11-L95`: `CFb2kPlaysoundPreferences`（`get_state`, `apply`, `reset`）
     - `L96-L150`: メッセージマップ・`OnInitDialog`（`CDarkModeHooks` 適用・初期値ロード・Browser 欄キューバナー設定）
@@ -132,32 +132,32 @@
     - `L27-L40`: `assign_to_kill_on_close_job`（親異常終了時の孤児プロセス防止 Job Object）
     - `L41-L175`: `PlaysoundRunner::start`（`CREATE_NO_WINDOW` 非表示起動・`WaitForMultipleObjects(INFINITE)` 0% 負荷待機＆停止イベント連動）
     - `L177-L247`: `PlaysoundRunner::stop`（終了直前のみの `NORMAL_PRIORITY_CLASS` 復帰・`50` ms 上限同期回収＋超過分の非同期回収）/ 状態照会
-  - `wav_renderer.h` (全 99 行) / `wav_renderer.cpp` (全 1,302 行):
+  - `wav_renderer.h` (全 93 行) / `wav_renderer.cpp` (全 1,172 行):
     - `L16-L110`: リトライ付き削除（1000ms 上限）・ループ音源判定・Win32 引数クォート・`build_ffmpeg_command_line`
-    - `L111-L410`: `render_wav_with_ffmpeg`（`bInheritHandles=FALSE`）・`read_wav_duration_seconds`・`read_wav_all_samples_float`（16/24bit PCM 一括 float 読取）
-    - `L411-L690`: `WavExtensible24Header` / `Pcm24WavWriter`（24bit PCM WAV ストリーミング書き出し）
-    - `L691-L876`: `dsp_cfg_listener` / `render_via_fb2k_decoder`（fb2k デコード＋アクティブ DSP チェーン通過レンダリング）
-    - `L877-L1088`: `render_youtube_early_head_to_wav`（`yt-dlp -o - | ffmpeg -t 20.000` 20秒早出し WAV 生成；`image.wav` のみ出力）
-    - `L1089-L1302`: `render_track_to_wav`（YouTube キャッシュ即再生／20秒早出し分岐・FFmpeg 直接ルート・CUE 先頭/区間計算・MKA チャプター/`unpack://` 自動フォールバック統合）
+    - `L111-L282`: `render_wav_with_ffmpeg`（`bInheritHandles=FALSE`）・`read_wav_duration_seconds`
+    - `L283-L560`: `WavExtensible24Header` / `Pcm24WavWriter`（24bit PCM WAV ストリーミング書き出し）
+    - `L561-L746`: `dsp_cfg_listener` / `render_via_fb2k_decoder`（fb2k デコード＋アクティブ DSP チェーン通過レンダリング）
+    - `L747-L958`: `render_youtube_early_head_to_wav`（`yt-dlp -o - | ffmpeg -t 20.000` 20秒早出し WAV 生成；`image.wav` のみ出力）
+    - `L959-L1172`: `render_track_to_wav`（YouTube キャッシュ即再生／20秒早出し分岐・FFmpeg 直接ルート・CUE 先頭/区間計算・MKA チャプター/`unpack://` 自動フォールバック統合）
   - `youtube_utils.h` (全 62 行) / `youtube_utils.cpp` (全 781 行):
     - `L90-L340`: UTF-8 サロゲートペア対応軽量 JSON パーサ（`JsonParser`）
     - `L345-L505`: URL 判定・仮クエリ URL（`is_yt_query_placeholder_url` / `extract_yt_query_token`）・動画 ID 抽出・クリップボード複数 URL 抽出
     - `L506-L625`: サニタイズ・`{m}m{ss}s` 時間整形・`{YYMMDD_HHMMSS}_[{id}]...` キャッシュファイル名構築
     - `L626-L781`: キャッシュディレクトリ走査（`][` 必須判定による中間名除外）・`Sleeping`/`ETA`（100%完了行 `00:00` 含む）行パーサ・`parse_ytdlp_flat_json`
-  - `youtube_manager.h` (全 174 行) / `youtube_manager.cpp` (全 1,701 行):
-    - `L75-L195`: ライフサイクル（`on_init_main_thread`/`shutdown`・旧 `.head20_*.wav` 残骸自動掃除）・直上ローカルフォルダ解決ヘルパー・子プロセス追跡
-    - `L196-L328`: `run_ytdlp_capture`（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 厳格継承パイプ実行）
-    - `L329-L535`: `yt-dlp` nightly 自動取得/起動時更新・URL 展開・`try_get_cached_local_file`（直上フォルダ＋既定キャッシュ両対応）・`has_valid_above_track_dir_for_active_selection`
-    - `L536-L960`: 早出しストリームリース管理・再生優先クローラー（`target_save_dir` 対応・`.staging_` 一時出力名・リトライ付き `MoveFileExW` 最終リネーム・完了時ヒント更新）
-    - `L961-L1300`: 動的メタ情報生成・`push_live_info_hint_async`・`replace_playlist_items_async`（再生中 `yt+` トラックのローカル `.webm` 無停止アップグレード連動）・起動時復元・`wait_for_local_file`（20ms 応答周期）
-    - `L1301-L1701`: 0ms `[QUERYING]` 行即時挿入・選択曲直前挿入・`Save to Above Track's Folder` 解決＆フォールバック・`Auto-play on Add` 自動再生・仮行非同期展開置換
-  - `youtube_input.cpp` (全 749 行):
+  - `youtube_manager.h` (全 169 行) / `youtube_manager.cpp` (全 1,692 行):
+    - `L75-L170`: ライフサイクル（`on_init_main_thread`/`shutdown`・旧 `.head20_*.wav` 残骸自動掃除）・直上ローカルフォルダ解決ヘルパー・子プロセス追跡
+    - `L171-L305`: `run_ytdlp_capture`（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 厳格継承パイプ実行）
+    - `L306-L505`: `yt-dlp` nightly 自動取得/起動時更新・URL 展開・`try_get_cached_local_file`（直上フォルダ＋既定キャッシュ両対応）
+    - `L506-L950`: 早出しストリームリース管理・再生優先クローラー（`target_save_dir` 対応・1秒周期 EMA 平滑化 ETA・`.staging_` 一時出力名・リトライ付き `MoveFileExW` 最終リネーム・完了時ヒント更新）
+    - `L951-L1290`: 動的メタ情報生成・`push_live_info_hint_async`・`replace_playlist_items_async`（再生中 `yt+` トラックのローカル `.webm` 無停止アップグレード連動）・起動時復元・`wait_for_local_file`（20ms 応答周期）
+    - `L1291-L1692`: 0ms `[QUERYING]` 行即時挿入・選択曲直前挿入・`Save to Above Track's Folder` 解決＆フォールバック・`Auto-play on Add` 自動再生・仮行非同期展開置換
+  - `youtube_input.cpp` (全 736 行):
     - `L16-L49`: クリップボード UTF-8 読取・追加トリガ（選択曲直前挿入統一）
     - `L52-L206`: `youtube_input`（キャッシュ済み委譲／再生中ダミー無音供給／未キャッシュ非再生スキャン即拒否）
     - `L209-L262`: `youtube_playlist_loader`（0ms `[QUERYING]` 仮行返却＋非同期展開）
     - `L265-L295`: `youtube_link_resolver`（HTTP 403 時フォールバック）
-    - `L298-L749`: `File` メニュー（3 項目）＋右クリックルート `Add YouTube URL from Clipboard` ＋ `YT-DLP ▶` サブメニュー（`Open URL in Browser` / `Auto-play on Add` / `Save to Above Track's Folder` ＋セパレーター下 `Remove & Send to Recycle Bin` / `Remove & Delete Permanently` 複数ファイル対応）
-  - `ffmpeg_media_input.h` (全 34 行) / `ffmpeg_media_input.cpp` (全 602 行):
+    - `L298-L736`: `File` メニュー（3 項目）＋右クリックルート `Add YouTube URL from Clipboard` ＋ `YT-DLP ▶` サブメニュー（`Open URL in Browser` / `Auto-play on Add` / `Save to Above Track's Folder` ＋セパレーター下 `Remove & Send to Recycle Bin` / `Remove & Delete Permanently` 複数ファイル対応）
+  - `ffmpeg_media_input.h` (全 34 行) / `ffmpeg_media_input.cpp` (全 591 行):
     - `L118-L145`: `is_ffmpeg_media_extension`（`.ts`, `.m2ts`, `.avi`, `.flv`, `.mov`, `.wmv`, `.vob`, `.rmvb` 等の非標準コンテナ判定）
     - `L147-L295`: `parse_ffmpeg_probe_stderr` / `probe_media_with_ffmpeg`（`ffmpeg -i` ヘッダプローブ解析）
     - `L314-L602`: `ffmpeg_media_input`（`input_singletrack_factory_t`・`ffmpeg -f f32le pipe:1` リアルタイム PCM 供給・端数バイト保護・シーク対応）
@@ -169,9 +169,9 @@
     - `L730-L975`: QPC 経過サンプル計算・時計開始/凍結・`start_seam_prepare_async`（20秒到達前に後半 WAV で `image.wav` を事前書換待機＋ミリ秒精度ウェイクアップ）
     - `L976-L1085`: `begin_prepare`（非同期 WAV 生成・20秒早出し判定 → レジストリ同期 → `playsound.exe <mask>` 起動）
     - `L1160-L1219`: `playback_bridge_callback`・`shutdown_active_output_on_quit`・`arm_seamless_local_track_upgrade`
-  - `main.cpp` (全 45 行): `DECLARE_COMPONENT_VERSION("YT-DLP Audio Bridge", "0.2.0", ...)`・`VALIDATE_COMPONENT_FILENAME("foo_yt-dlp.dll")`・`initquit`（`YoutubeManager` 起動/終了連携）
+  - `main.cpp` (全 45 行): `DECLARE_COMPONENT_VERSION("yt-dlp Audio Bridge", "1.0.0", ...)`・`VALIDATE_COMPONENT_FILENAME("foo_yt-dlp.dll")`・`initquit`（`YoutubeManager` 起動/終了連携）
 - `build_plugin.ps1` (全 214 行): SDK 静的ライブラリキャッシュビルド＋ `x64` / `x86` 両 `foo_yt-dlp.dll` ビルド＆ `dist/foo_yt-dlp.fb2k-component` パッケージ生成スクリプト
-- `tests/test_core.cpp` (全 641 行) / `run_tests.ps1` (全 65 行):
+- `tests/test_core.cpp` (全 648 行) / `run_tests.ps1` (全 65 行):
   - `L39-L102`: PE エクスポートテーブル検証ヘルパー
   - `L103-L204`: CPU アフィニティマスク解析・パス解決・隔離レジストリ同期テスト
   - `L205-L336`: `Pcm24WavWriter` バイナリ検証・`ffmpeg` `pcm_s24le` 生成テスト

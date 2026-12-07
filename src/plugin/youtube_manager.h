@@ -62,9 +62,6 @@ public:
         std::wstring& out_local_path,
         const std::wstring& extra_dir = L"");
 
-    // Returns true if the active playlist's insertion point has a valid local track folder directly above it
-    bool has_valid_above_track_dir_for_active_selection();
-
     // Ensure yt-dlp.exe is downloaded / ready for direct streaming (interruptible)
     bool ensure_ytdlp_exe_ready(
         std::wstring& out_ytdlp_exe,
@@ -96,12 +93,6 @@ public:
         const std::string& raw_url,
         bool want_autoplay,
         const std::wstring& preferred_save_dir = L"");
-
-    // Phase B hook point: invoked once partial stream crosses split-playback threshold (no-op in Phase A)
-    void on_partial_threshold_reached(
-        const std::string& video_id,
-        const std::wstring& part_path,
-        double reached_seconds);
 
 private:
     YoutubeManager() = default;

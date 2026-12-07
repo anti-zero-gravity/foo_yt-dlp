@@ -300,17 +300,6 @@ bool probe_media_with_ffmpeg(
 
 namespace {
 
-std::wstring fb2k_path_to_native_w(const char* p_path) {
-    if (!p_path || !*p_path) return {};
-    pfc::string8 display;
-    filesystem::g_get_display_path(p_path, display);
-    std::string s = display.c_str();
-    if (s.rfind("file://", 0) == 0) {
-        s = s.substr(7);
-    }
-    return utf8_to_wide(s);
-}
-
 class ffmpeg_media_input : public input_stubs {
 public:
     ~ffmpeg_media_input() {
@@ -330,7 +319,7 @@ public:
             throw exception_io_unsupported_format();
         }
 
-        m_native_path = fb2k_path_to_native_w(p_path);
+        m_native_path = fb2k_location_to_local_native_path_w(p_path);
         if (m_native_path.empty() || !file_exists_w(m_native_path)) {
             throw exception_io_not_found();
         }
@@ -515,7 +504,7 @@ public:
         return is_ffmpeg_media_extension(p_extension);
     }
 
-    static const char* g_get_name() { return "FFmpeg Media Audio Decoder (YT-DLP Audio Bridge)"; }
+    static const char* g_get_name() { return "FFmpeg Media Audio Decoder (yt-dlp Audio Bridge)"; }
     static const GUID g_get_guid() { return guid_input_ffmpeg_media; }
 
 private:

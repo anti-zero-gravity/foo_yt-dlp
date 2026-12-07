@@ -862,3 +862,13 @@ cfg_string cfg_affinity_mask(guid_cfg_affinity_mask, "0");
   - 進捗更新を `200ms` → `1000ms`（1 Hz）へ抑制し、単調進捗 `%`＋累積経過時間 EMA 平滑化による `[ETA mm:ss NN%]` 表示へ変更。
 - **リスト除去＋実ファイル削除 2 コマンド（`guids.h` / `youtube_input.cpp`）**:
   - `YT-DLP ▶` 内に `contextmenu_group_factory` サブグループ（セパレーター）を設け、`Remove & Send to Recycle Bin`（`SHFileOperationW` + `FOF_ALLOWUNDO`）および `Remove & Delete Permanently`（中央確認ダイアログ＋`DeleteFileW`）を複数ファイル対応で実装。`Save to Above Track's Folder` のグレーアウトを解除。
+
+---
+
+## 20. 改修履歴（Rev.18: KISS / DRY / YAGNI に基づく未使用コード削除・重複ヘルパー共通化）
+
+- **YAGNI（未使用関数・冗長処理の削除）**:
+  - `wav_renderer.h` / `wav_renderer.cpp` / `tests/test_core.cpp`: 本番コードで未使用だった `read_wav_all_samples_float()`（130行）を削除。
+  - `youtube_manager.h` / `youtube_manager.cpp`: 呼び出し元ゼロの `has_valid_above_track_dir_for_active_selection()`・空フック `on_partial_threshold_reached()`・`shutdown()` の重複 `cleanup_temp_head_wavs()` を削除。
+- **DRY（重複ロジックの共通化）**:
+  - `config.h` / `config.cpp`: `fb2k_location_to_local_native_path_w()` を新設し、`ffmpeg_media_input.cpp`・`youtube_manager.cpp`・`youtube_input.cpp` に重複していた `file://` → Windows ネイティブパス解決＋非ローカルスキーム除外処理を 1 箇所へ統合。
