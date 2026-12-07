@@ -704,3 +704,137 @@ if (pc->is_playing() && !pc->is_paused() && pc->get_now_playing(now_playing) &&
 // 20秒ハンドオフは m_head_segment_start_qpc / m_head_segment_dur_sec で独立計時し、
 // m_upgraded_during_head 時は fb2k 側クロックを巻き戻さず 2本目 playsound.exe のみを起動。
 ```
+
+---
+
+## 13. 改修履歴（Rev.11: シーク時の `playsound.exe` 終了待機・キャンセル応答の高速化）
+
+### 13.1 `PlaysoundRunner::stop()` の同期終了待ち上限短縮（1000ms → 20ms）
+**旧コード（`playsound_runner.cpp`: ドライバ解放に 0.3〜0.5s かかる環境で `on_flush()` を同期待機ブロック）**:
+```cpp
+TerminateProcess(proc_to_kill, 0);
+DWORD waited = WaitForSingleObject(proc_to_kill, 1000);
+```
+
+**新コード（`playsound_runner.cpp`: 20ms で打ち切り、残りは非同期回収スレッドへ逃がして即復帰）**:
+```cpp
+TerminateProcess(proc_to_kill, 0);
+DWORD waited = WaitForSingleObject(proc_to_kill, 20);
+```
+
+### 13.2 `YoutubeManager::wait_for_local_file()` のキャンセル監視周期短縮（100ms → 20ms）
+**旧コード（`youtube_manager.cpp`: 20秒早出し中のシーク時に最大 100ms 待機）**:
+```cpp
+m_cv.wait_for(lk, std::chrono::milliseconds(100));
+```
+
+**新コード（`youtube_manager.cpp`: 20ms 周期で即キャンセル応答）**:
+```cpp
+m_cv.wait_for(lk, std::chrono::milliseconds(20));
+```
+
+---
+
+## 14. 改修履歴（Rev.12: `foo_yt-dlp` 改名・既定 210ms・50ms 終了待ち・選択曲直前挿入・`ffmpeg.exe` 単体導入＆中央ダイアログ・`ffmpeg_media_input` 追加）
+
+### 14.1 `PlaysoundRunner::stop()` 待機調整（20ms → 50ms）＆選択曲の直前挿入統一
+**旧コード（`playsound_runner.cpp` / `youtube_manager.cpp` / `youtube_input.cpp`）**:
+```cpp
+// playsound_runner.cpp
+DWORD waited = WaitForSingleObject(proc_to_kill, 20);
+
+// youtube_manager.cpp: 選択末尾の直後へ挿入
+if (last_sel != pfc_infinite) insert_pos = last_sel + 1;
+
+// youtube_input.cpp: mainmenu (File / ショートカット) は末尾固定
+trigger_add_from_clipboard(false);
+```
+
+**新コード（`playsound_runner.cpp` / `youtube_manager.cpp` / `youtube_input.cpp`）**:
+```cpp
+// playsound_runner.cpp
+DWORD waited = WaitForSingleObject(proc_to_kill, 50);
+
+// youtube_manager.cpp: 選択先頭の直前（先頭選択時は index 0）へ挿入
+for (t_size i = 0; i < item_count; ++i) {
+    if (sel_mask[i]) { insert_pos = i; break; }
+}
+
+// youtube_input.cpp: mainmenu / contextmenu ともに直前挿入へ統一
+trigger_add_from_clipboard(true);
+```
+
+### 14.2 既定オーバーラップ 210ms・`ffmpeg.exe` 単体抽出・親ウィンドウ中央ダイアログ・`foo_yt-dlp` 改名
+**旧コード（`config.cpp` / `main.cpp` / `build_plugin.ps1`）**:
+```cpp
+cfg_uint cfg_flying_overlap_ms(guid_cfg_flying_overlap_ms, 80);
+// winget 優先 + ZIP 全展開 + 画面中央 MessageBoxW
+VALIDATE_COMPONENT_FILENAME("foo_fb2k_playsound.dll");
+```
+
+**新コード（`config.h` / `config.cpp` / `main.cpp` / `build_plugin.ps1`）**:
+```cpp
+constexpr uint32_t kDefaultFlyingOverlapMs = 210u;
+// WH_CBT フックで親ウィンドウ（Preferences）中央に "Install ffmpeg.exe (~200MB+) to:\n<dir>\n\nContinue?" を表示
+// tar.exe "*/bin/ffmpeg.exe" で tools\ffmpeg.exe のみ抽出配置し、一時フォルダごと削除
+VALIDATE_COMPONENT_FILENAME("foo_yt-dlp.dll");
+```
+
+### 14.3 FFmpeg メディア音声デコーダ（`ffmpeg_media_input.h` / `ffmpeg_media_input.cpp`）新設
+**旧構成**: `.ts` / `.m2ts` / `.avi` / `.flv` / `.mov` 等の動画コンテナを受ける `input_entry` が無く、再生前段で `Unsupported format` エラー。
+
+**新構成（`ffmpeg_media_input.cpp`）**:
+```cpp
+// is_ffmpeg_media_extension() で非標準動画コンテナのみ受理（mp3/flac/mp4/mkv/webm 等は標準デコーダへ委譲）
+// probe_media_with_ffmpeg(): ffmpeg -nostdin -hide_banner -i <path> で Duration / Audio / Metadata 取得
+// decode_run() / decode_seek(): ffmpeg [-ss <sec>] -i <path> -vn -f f32le -ac <ch> -ar <sr> pipe:1 から float32 PCM 供給
+static input_singletrack_factory_t<ffmpeg_media_input> g_ffmpeg_media_input_factory;
+```
+
+---
+
+## 15. 改修履歴（Rev.13: 右クリックメニュー `Open URL in Browser` ＋ Preferences ブラウザ指定欄追加）
+
+**旧コード（`youtube_input.cpp` / `foo_fb2k_playsound.rc`: 右クリック 2 項目のみ・ブラウザ指定なし）**:
+```cpp
+unsigned get_num_items() override { return 2; } // 0: Add YouTube URL, 1: Auto-play on Add
+```
+
+**新コード（`config.cpp` / `preferences.cpp` / `youtube_input.cpp`: 3 項目化・URL 3 段階解決・指定/既定ブラウザ起動）**:
+```cpp
+// config.cpp: cfg_browser_path が空欄なら既定ブラウザ、指定時は該当 EXE で URL 起動
+open_url_in_browser(utf8_to_wide(url), get_effective_browser_exe_w());
+
+// youtube_input.cpp: 0: Add YouTube URL from Clipboard / 1: Open URL in Browser / 2: Auto-play on Add
+// resolve_track_browser_url(): path -> PURL/COMMENT/WWW/URL/WEBPAGE tags -> cached filename [video_id]
+```
+
+---
+
+## 16. 改修履歴（Rev.14: `CPU Core (&h=mask)` 入力仕様刷新 — `0` = All CPU Cores、`1..32` = コア番号、`&h` = 16進ビットマスク、実コア存在チェック）
+
+**旧コード（`config.cpp` / `foo_fb2k_playsound.rc`: 10進数も常にビットマスク扱い・既定 `"2"`）**:
+```cpp
+cfg_string cfg_affinity_mask(guid_cfg_affinity_mask, "2");
+unsigned long long val = std::strtoull(text, &end_ptr, 0); // 11 -> 0xB (CPU #0, #1, #3)
+```
+
+**新コード（`config.cpp` / `foo_fb2k_playsound.rc`: `0` = All CPU Cores、`1..32` = Core #N、`&h`/`0x` = 16進マスク、`GetProcessAffinityMask` 存在照合）**:
+```cpp
+cfg_string cfg_affinity_mask(guid_cfg_affinity_mask, "0");
+// 0 -> All CPU Cores (playsound.exe へ GetProcessAffinityMask の実全コアマスクを渡す)
+// 1..32 -> 1u << (val - 1) -> "Core #N (0x...)"
+// &h... / 0x... -> 16進ビットマスク -> "Cores #... (0x...)"
+// 実システムに存在しないコア指定時 -> "All CPU Cores (core not found)" + 全コアへ安全フォールバック
+```
+
+---
+
+## 17. 改修履歴（Rev.15: 表示名 `YT-DLP Audio Bridge`・プロファイル `profile\foo_yt-dlp` 統一・Preferences 2段目 `Sync Registry` 移動＆`WebM Cache` ラベル化）
+
+**旧コード（`main.cpp` / `preferences.cpp` / `config.cpp` / `foo_fb2k_playsound.rc`）**:
+- 表示名 `foo_yt-dlp`、プロファイル `profile\fb2k-playsound`、`Sync Registry` が 5 段目、`YouTube Direct Integration (yt-dlp nightly auto-updated)` 直下のキャッシュ欄にラベル無し。
+
+**新コード（`main.cpp` / `preferences.cpp` / `output_snd.cpp` / `config.cpp` / `foo_fb2k_playsound.rc`）**:
+- 表示名を **`YT-DLP Audio Bridge`**（出力デバイス `YT-DLP Audio Bridge (playsound.exe)`）、プロファイル既定フォルダを **`profile\foo_yt-dlp`**（`tools` / `youtube_cache`）へ統一。
+- `Windows Sound Alias Registry`（`Sync Registry`）を 2 段目（`WAV Output Directory` 直下）へ移動し、最下段見出しを **`YouTube`**、1行目を **`WebM Cache:`**（キューバナー `YouTube WebM cache directory (blank = default)`）へ整理。

@@ -31,7 +31,8 @@ function Invoke-ArchTests {
         'src\plugin\config.cpp',
         'src\plugin\playsound_runner.cpp',
         'src\plugin\wav_renderer.cpp',
-        'src\plugin\youtube_utils.cpp'
+        'src\plugin\youtube_utils.cpp',
+        'src\plugin\ffmpeg_media_input.cpp'
     )
     $quotedSrcs = ($srcs | ForEach-Object { "`"$(Join-Path $PSScriptRoot $_)`"" }) -join ' '
 

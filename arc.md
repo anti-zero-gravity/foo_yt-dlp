@@ -113,25 +113,25 @@
 - `sdk/`: 公式 foobar2000 SDK および WTL ヘッダ展開先
 - `src/plugin/`: `foo_fb2k_playsound.dll` 用 C++ ソース・リソース一式
   - `stdafx.h` (全 28 行): 共通 Win32 / WTL / foobar2000 SDK ヘッダ
-  - `guids.h` (全 102 行): Output・Preferences・各 `cfg_var`（YouTube キャッシュ先・Flying Overlap・`Auto-play on Add` 含む）・YouTube Input / メニュー用 GUID 定義
-  - `resource.h` (全 33 行) / `foo_fb2k_playsound.rc` (全 47 行): Preferences ダイアログリソース定義（`332 × 288` DLU 収容・YouTube 2 項目含む）
-  - `config.h` (全 93 行) / `config.cpp` (全 626 行):
+  - `guids.h` (全 120 行): Output・Preferences・各 `cfg_var`（YouTube キャッシュ先・Browser パス・Flying Overlap・`Auto-play on Add` 含む）・YouTube / FFmpeg Media Input / メニュー用 GUID 定義
+  - `resource.h` (全 35 行) / `foo_fb2k_playsound.rc` (全 50 行): Preferences ダイアログリソース定義（`332 × 288` DLU 収容・YouTube キャッシュ先 / Browser パス / Flying Overlap 既定 `210` ms 含む）
+  - `config.h` (全 107 行) / `config.cpp` (全 720 行):
     - `L18-L148`: UTF-8/UTF-16 変換・パス正規化・DLL モジュールディレクトリ取得ヘルパー
     - `L149-L205`: `resolve_playsound_exe_path`（設定パス → DLL 直下・親フォルダ同梱 `playsound.exe` 解決）
     - `L206-L329`: `resolve_ffmpeg_exe_path`（設定値 → `tools/` → `Path` → WinGet / Scoop / Choco 自動探索）
-    - `L330-L428`: `install_ffmpeg_interactive`（未検出時の確認ダイアログ＆ `winget` / 公式 ZIP 自動導入）
-    - `L429-L464`: `format_affinity_summary` / `format_affinity_arg_for_playsound`（10進/16進 CPU マスク解析・既定 `2` フォールバック）
-    - `L465-L551`: `read_sound_alias_registry` / `sync_sound_alias_registry`（`Notification.Looping.Call10\.Current` 読み書き・差分更新）
-    - `L552-L626`: foobar2000 `cfg_var` 実効パス解決ラッパー群（`get_next_wav_path_w`, `get_effective_youtube_dir_w`, `get_ytdlp_exe_path_w`, `get_effective_flying_overlap_ms` 含む）
-  - `preferences.cpp` (全 352 行):
-    - `L11-L92`: `CFb2kPlaysoundPreferences`（`get_state`, `apply`, `reset`）
-    - `L93-L145`: メッセージマップ・`OnInitDialog`（`CDarkModeHooks` 適用・初期値ロード）
-    - `L146-L335`: フォルダ/EXE 参照（YouTube Cache Dir 含む）・`ffmpeg` 自動検出/導入・レジストリ即時同期・プレビュー表示・`ParseFlyingOverlapMs`
-    - `L336-L352`: `preferences_page_fb2k_playsound` サービス登録（`Tools > fb2k-playsound`）
+    - `L330-L475`: `show_centered_messagebox`（`WH_CBT` フックによる親ウィンドウ中央表示）・`install_ffmpeg_interactive`（短い英語確認ダイアログ＆公式 ZIP から `tools\ffmpeg.exe` のみ単体抽出配置）
+    - `L476-L540`: `format_affinity_summary` / `format_affinity_arg_for_playsound`（10進/16進 CPU マスク解析・既定 `2` フォールバック）
+    - `L541-L625`: `read_sound_alias_registry` / `sync_sound_alias_registry`（`Notification.Looping.Call10\.Current` 読み書き・差分更新）
+    - `L626-L720`: foobar2000 `cfg_var` 実効パス解決ラッパー群（`open_url_in_browser`, `get_effective_browser_exe_w`, `get_next_wav_path_w`, `get_effective_youtube_dir_w`, `get_ytdlp_exe_path_w`, `get_effective_flying_overlap_ms` 既定 `210` ms 含む）
+  - `preferences.cpp` (全 376 行):
+    - `L11-L95`: `CFb2kPlaysoundPreferences`（`get_state`, `apply`, `reset`）
+    - `L96-L150`: メッセージマップ・`OnInitDialog`（`CDarkModeHooks` 適用・初期値ロード・Browser 欄キューバナー設定）
+    - `L151-L358`: フォルダ/EXE 参照（YouTube Cache Dir・Browser EXE 含む）・`ffmpeg` 自動検出/導入（親ウィンドウ中央ダイアログ）・レジストリ即時同期・プレビュー表示・`ParseFlyingOverlapMs`（既定 `210` ms）
+    - `L359-L377`: `preferences_page_fb2k_playsound` サービス登録（`Tools > YT-DLP Audio Bridge`）
   - `playsound_runner.h` (全 45 行) / `playsound_runner.cpp` (全 247 行):
     - `L27-L40`: `assign_to_kill_on_close_job`（親異常終了時の孤児プロセス防止 Job Object）
     - `L41-L175`: `PlaysoundRunner::start`（`CREATE_NO_WINDOW` 非表示起動・`WaitForMultipleObjects(INFINITE)` 0% 負荷待機＆停止イベント連動）
-    - `L177-L247`: `PlaysoundRunner::stop`（終了直前のみの `NORMAL_PRIORITY_CLASS` 復帰による `IDLE` 終了ハング防止・非ブロッキング回収）/ 状態照会
+    - `L177-L247`: `PlaysoundRunner::stop`（終了直前のみの `NORMAL_PRIORITY_CLASS` 復帰・`50` ms 上限同期回収＋超過分の非同期回収）/ 状態照会
   - `wav_renderer.h` (全 99 行) / `wav_renderer.cpp` (全 1,302 行):
     - `L16-L110`: リトライ付き削除（1000ms 上限）・ループ音源判定・Win32 引数クォート・`build_ffmpeg_command_line`
     - `L111-L410`: `render_wav_with_ffmpeg`（`bInheritHandles=FALSE`）・`read_wav_duration_seconds`・`read_wav_all_samples_float`（16/24bit PCM 一括 float 読取）
@@ -144,31 +144,41 @@
     - `L345-L505`: URL 判定・仮クエリ URL（`is_yt_query_placeholder_url` / `extract_yt_query_token`）・動画 ID 抽出・クリップボード複数 URL 抽出
     - `L506-L625`: サニタイズ・`{m}m{ss}s` 時間整形・`{YYMMDD_HHMMSS}_[{id}]...` キャッシュファイル名構築
     - `L626-L781`: キャッシュディレクトリ走査（`][` 必須判定による中間名除外）・`Sleeping`/`ETA`（100%完了行 `00:00` 含む）行パーサ・`parse_ytdlp_flat_json`
-  - `youtube_manager.h` (全 166 行) / `youtube_manager.cpp` (全 1,607 行):
+  - `youtube_manager.h` (全 166 行) / `youtube_manager.cpp` (全 1,606 行):
     - `L75-L165`: ライフサイクル（`on_init_main_thread`/`shutdown`・旧 `.head20_*.wav` 残骸自動掃除）・子プロセス追跡
     - `L166-L298`: `run_ytdlp_capture`（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 厳格継承パイプ実行）
     - `L299-L470`: `yt-dlp` nightly 自動取得/起動時更新・URL 展開・`try_get_cached_local_file`
     - `L471-L895`: 早出しストリームリース管理・再生優先クローラー（`.staging_` 一時出力名・リトライ付き `MoveFileExW` 最終リネーム・完了時ヒント更新）
-    - `L896-L1230`: 動的メタ情報生成・`push_live_info_hint_async`・`replace_playlist_items_async`（再生中 `yt+` トラックのローカル `.webm` 無停止アップグレード連動）・起動時復元・`wait_for_local_file`
-    - `L1231-L1607`: 0ms `[QUERYING]` 行即時挿入・選択行直後挿入・`Auto-play on Add` 自動再生・仮行非同期展開置換
-  - `youtube_input.cpp` (全 405 行):
-    - `L16-L49`: クリップボード UTF-8 読取・追加トリガ（末尾／選択行直後指定）
+    - `L896-L1228`: 動的メタ情報生成・`push_live_info_hint_async`・`replace_playlist_items_async`（再生中 `yt+` トラックのローカル `.webm` 無停止アップグレード連動）・起動時復元・`wait_for_local_file`（20ms 応答周期）
+    - `L1229-L1606`: 0ms `[QUERYING]` 行即時挿入・選択曲直前挿入（先頭選択時は `index 0`・未選択時は末尾）・`Auto-play on Add` 自動再生・仮行非同期展開置換
+  - `youtube_input.cpp` (全 505 行):
+    - `L16-L49`: クリップボード UTF-8 読取・追加トリガ（選択曲直前挿入統一）
     - `L52-L206`: `youtube_input`（キャッシュ済み委譲／再生中ダミー無音供給／未キャッシュ非再生スキャン即拒否）
     - `L209-L262`: `youtube_playlist_loader`（0ms `[QUERYING]` 仮行返却＋非同期展開）
     - `L265-L295`: `youtube_link_resolver`（HTTP 403 時フォールバック）
-    - `L298-L405`: `Add YouTube URL from Clipboard` ＋ `Auto-play on Add` チェック付きトグル（`File` メニュー＆プレイリスト右クリックメニュー）
+    - `L298-L505`: `Add YouTube URL from Clipboard`・`Open URL in Browser`（URL 3 段階解決＋指定/既定ブラウザ起動）・`Auto-play on Add` チェック付きトグル
+  - `ffmpeg_media_input.h` (全 34 行) / `ffmpeg_media_input.cpp` (全 602 行):
+    - `L118-L145`: `is_ffmpeg_media_extension`（`.ts`, `.m2ts`, `.avi`, `.flv`, `.mov`, `.wmv`, `.vob`, `.rmvb` 等の非標準コンテナ判定）
+    - `L147-L295`: `parse_ffmpeg_probe_stderr` / `probe_media_with_ffmpeg`（`ffmpeg -i` ヘッダプローブ解析）
+    - `L314-L602`: `ffmpeg_media_input`（`input_singletrack_factory_t`・`ffmpeg -f f32le pipe:1` リアルタイム PCM 供給・端数バイト保護・シーク対応）
   - `output_snd.cpp` (全 1,219 行):
     - `L38-L96`: `move_file_replace_with_retry` / `SharedPlaybackBridge` / `maybe_offer_ffmpeg_install_async`
-    - `L97-L250`: `output_snd` 構築/破棄・デバイス列挙・`hint_source`・非ブロッキング通知受信・`arm_seamless_upgrade`
+    - `L97-L250`: `output_snd` 構築/破棄・デバイス列挙（`YT-DLP Audio Bridge (playsound.exe)`）・`hint_source`・非ブロッキング通知受信・`arm_seamless_upgrade`
     - `L251-L610`: `open` / `on_update`（無停止アップグレード初回シーク吸収・独立タイマーによる 20秒ハンドオフでの 2本目 `playsound.exe` 起動）/ `can_write_samples` / `write` / `get_latency_samples`
     - `L611-L700`: `on_flush`・`on_flush_changing_track`（無停止アップグレード時の `playsound.exe` / `m_seam_thread` 維持ガード）・`on_force_play`・`pause`
     - `L730-L975`: QPC 経過サンプル計算・時計開始/凍結・`start_seam_prepare_async`（20秒到達前に後半 WAV で `image.wav` を事前書換待機＋ミリ秒精度ウェイクアップ）
     - `L976-L1085`: `begin_prepare`（非同期 WAV 生成・20秒早出し判定 → レジストリ同期 → `playsound.exe <mask>` 起動）
     - `L1160-L1219`: `playback_bridge_callback`・`shutdown_active_output_on_quit`・`arm_seamless_local_track_upgrade`
-  - `main.cpp` (全 45 行): `DECLARE_COMPONENT_VERSION("fb2k-playsound", "0.2.0", ...)`・`VALIDATE_COMPONENT_FILENAME("foo_fb2k_playsound.dll")`・`initquit`（`YoutubeManager` 起動/終了連携）
-- `build_plugin.ps1` (全 213 行): SDK 静的ライブラリキャッシュビルド＋ `x64` / `x86` 両 DLL ビルド＆ `dist/foo_fb2k_playsound.fb2k-component` パッケージ生成スクリプト
-- `tests/test_core.cpp` (全 580 行) / `run_tests.ps1` (全 64 行):
+  - `main.cpp` (全 45 行): `DECLARE_COMPONENT_VERSION("YT-DLP Audio Bridge", "0.2.0", ...)`・`VALIDATE_COMPONENT_FILENAME("foo_yt-dlp.dll")`・`initquit`（`YoutubeManager` 起動/終了連携）
+- `build_plugin.ps1` (全 214 行): SDK 静的ライブラリキャッシュビルド＋ `x64` / `x86` 両 `foo_yt-dlp.dll` ビルド＆ `dist/foo_yt-dlp.fb2k-component` パッケージ生成スクリプト
+- `tests/test_core.cpp` (全 641 行) / `run_tests.ps1` (全 65 行):
   - `L39-L102`: PE エクスポートテーブル検証ヘルパー
   - `L103-L204`: CPU アフィニティマスク解析・パス解決・隔離レジストリ同期テスト
   - `L205-L336`: `Pcm24WavWriter` バイナリ検証・`ffmpeg` `pcm_s24le` 生成テスト
-  - `L337-L580`: `PlaysoundRunner` ライフサイクル、`youtube_utils`・ステージング/中間名除外・仮クエリURL・100%進捗・`read_wav_duration_seconds`・`read_wav_all_samples_float` 単体テスト、および `x64`/`x86` `foo_fb2k_playsound.dll` エクスポート・ロード検証
+  - `L337-L641`: `PlaysoundRunner` ライフサイクル、`youtube_utils`、`ffmpeg_media_input`（拡張子判定・MPEG-TS プローブ解析・既定 210ms）、および `x64`/`x86` `foo_yt-dlp.dll` エクスポート・ロード検証
+
+## 6. 将来メモ：コンポーネント更新配信（`Get updates` 対応方針）
+- `foo_yt-dlp.fb2k-component`（x86 ルート＋`x64/` マルチアーキテクチャ構成、`VALIDATE_COMPONENT_FILENAME("foo_yt-dlp.dll")`、`DECLARE_COMPONENT_VERSION`）は既に foobar2000 公式パッケージ規格に準拠済み。
+- コンポーネント本体のアップデート配信については、今後以下の**どちらか**で対応予定：
+  1. **foobar2000.org 公式コンポーネントリポジトリへ登録**し、foobar2000 標準の `Preferences > Components > Get updates` に乗せる。
+  2. **GitHub Releases API（`releases/latest`）をプラグイン側から独自照会**し、新バージョン検知時に通知・ダウンロードページを開く仕組みを実装する。

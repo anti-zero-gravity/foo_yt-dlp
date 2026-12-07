@@ -11,11 +11,12 @@ namespace fb2k_playsound {
 cfg_string cfg_wav_dir(guid_cfg_wav_dir, "");
 cfg_string cfg_playsound_path(guid_cfg_playsound_path, "");
 cfg_string cfg_ffmpeg_path(guid_cfg_ffmpeg_path, "");
-cfg_string cfg_affinity_mask(guid_cfg_affinity_mask, "2");
+cfg_string cfg_affinity_mask(guid_cfg_affinity_mask, "0");
 cfg_uint   cfg_render_mode(guid_cfg_render_mode, static_cast<t_uint32>(RenderMode::FfmpegDirect));
 cfg_string cfg_youtube_dir(guid_cfg_youtube_dir, "");
-cfg_uint   cfg_flying_overlap_ms(guid_cfg_flying_overlap_ms, 80);
+cfg_uint   cfg_flying_overlap_ms(guid_cfg_flying_overlap_ms, kDefaultFlyingOverlapMs);
 cfg_bool   cfg_auto_play_on_add(guid_cfg_auto_play_on_add, true);
+cfg_string cfg_browser_path(guid_cfg_browser_path, "");
 #endif
 
 std::wstring utf8_to_wide(const char* str) {
@@ -228,9 +229,12 @@ std::wstring resolve_ffmpeg_exe_path(
         }
     }
 
-    // 3. foobar2000 profile folder / fb2k-playsound\tools (and legacy fb2k-snd\tools fallback)
+    // 3. foobar2000 profile folder / foo_yt-dlp\tools (and legacy fb2k-playsound\tools / fb2k-snd\tools fallback)
     if (!profile_dir.empty()) {
         std::wstring prof_tools = find_ffmpeg_recursive(
+            join_path_w(join_path_w(profile_dir, L"foo_yt-dlp"), L"tools"), 3);
+        if (!prof_tools.empty()) return prof_tools;
+        prof_tools = find_ffmpeg_recursive(
             join_path_w(join_path_w(profile_dir, L"fb2k-playsound"), L"tools"), 3);
         if (!prof_tools.empty()) return prof_tools;
         std::wstring legacy_tools = find_ffmpeg_recursive(
@@ -326,75 +330,163 @@ static bool run_hidden_command_wait(const std::wstring& cmdline, DWORD timeout_m
     return true;
 }
 
+namespace {
+thread_local HHOOK g_cbt_msgbox_hook = nullptr;
+thread_local HWND  g_cbt_msgbox_owner = nullptr;
+
+LRESULT CALLBACK center_msgbox_cbt_proc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code == HCBT_ACTIVATE && g_cbt_msgbox_owner && IsWindow(g_cbt_msgbox_owner)) {
+        HWND dlg = reinterpret_cast<HWND>(wParam);
+        HWND root_owner = GetAncestor(g_cbt_msgbox_owner, GA_ROOT);
+        if (!root_owner || !IsWindow(root_owner)) root_owner = g_cbt_msgbox_owner;
+
+        RECT rc_owner{};
+        RECT rc_dlg{};
+        if (GetWindowRect(root_owner, &rc_owner) && GetWindowRect(dlg, &rc_dlg)) {
+            const int dlg_w = rc_dlg.right - rc_dlg.left;
+            const int dlg_h = rc_dlg.bottom - rc_dlg.top;
+            int x = rc_owner.left + ((rc_owner.right - rc_owner.left) - dlg_w) / 2;
+            int y = rc_owner.top + ((rc_owner.bottom - rc_owner.top) - dlg_h) / 2;
+
+            HMONITOR hMon = MonitorFromWindow(root_owner, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (GetMonitorInfoW(hMon, &mi)) {
+                if (x < mi.rcWork.left) x = mi.rcWork.left;
+                if (y < mi.rcWork.top) y = mi.rcWork.top;
+                if (x + dlg_w > mi.rcWork.right) x = mi.rcWork.right - dlg_w;
+                if (y + dlg_h > mi.rcWork.bottom) y = mi.rcWork.bottom - dlg_h;
+            }
+            SetWindowPos(dlg, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+
+        HHOOK hook = g_cbt_msgbox_hook;
+        g_cbt_msgbox_hook = nullptr;
+        g_cbt_msgbox_owner = nullptr;
+        if (hook) UnhookWindowsHookEx(hook);
+    }
+    return CallNextHookEx(g_cbt_msgbox_hook, code, wParam, lParam);
+}
+
+void remove_directory_recursive_w(const std::wstring& dir) {
+    if (dir.empty() || !dir_exists_w(dir)) return;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(join_path_w(dir, L"*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+            std::wstring child = join_path_w(dir, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                remove_directory_recursive_w(child);
+            } else {
+                SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(child.c_str());
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    SetFileAttributesW(dir.c_str(), FILE_ATTRIBUTE_NORMAL);
+    RemoveDirectoryW(dir.c_str());
+}
+} // namespace
+
+int show_centered_messagebox(
+    HWND parent_wnd,
+    const wchar_t* text,
+    const wchar_t* caption,
+    UINT type) {
+    HWND root_owner = parent_wnd ? GetAncestor(parent_wnd, GA_ROOT) : nullptr;
+    if (!root_owner || !IsWindow(root_owner)) root_owner = parent_wnd;
+
+    g_cbt_msgbox_owner = root_owner;
+    g_cbt_msgbox_hook = SetWindowsHookExW(WH_CBT, center_msgbox_cbt_proc, nullptr, GetCurrentThreadId());
+    int res = MessageBoxW(root_owner, text, caption, type);
+    if (g_cbt_msgbox_hook) {
+        UnhookWindowsHookEx(g_cbt_msgbox_hook);
+        g_cbt_msgbox_hook = nullptr;
+        g_cbt_msgbox_owner = nullptr;
+    }
+    return res;
+}
+
 bool install_ffmpeg_interactive(
     HWND parent_wnd,
     const std::wstring& tools_dir,
     std::wstring& out_ffmpeg_path,
     std::wstring& out_status_msg) {
 
-    const wchar_t* prompt =
-        L"ffmpeg.exe was not found in the configured path or system PATH.\n\n"
-        L"Would you like to automatically download and install FFmpeg now?\n"
-        L"(Tries WinGet first, or downloads official release ZIP into the plugin tools folder.)";
+    if (tools_dir.empty()) {
+        out_status_msg = L"Tools directory is unavailable.";
+        return false;
+    }
 
-    if (MessageBoxW(parent_wnd, prompt, L"fb2k-playsound: Install FFmpeg", MB_YESNO | MB_ICONQUESTION) != IDYES) {
+    std::wstring prompt =
+        L"Install ffmpeg.exe (~200MB+) to:\n" + tools_dir + L"\n\nContinue?";
+
+    if (show_centered_messagebox(parent_wnd, prompt.c_str(), L"YT-DLP Audio Bridge: Install FFmpeg", MB_YESNO | MB_ICONQUESTION) != IDYES) {
         out_status_msg = L"FFmpeg installation cancelled by user.";
         return false;
     }
 
     HCURSOR old_cursor = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
 
-    // Attempt 1: winget if available on system
-    std::wstring winget_buf(512, L'\0');
-    DWORD wg_len = SearchPathW(nullptr, L"winget.exe", nullptr, static_cast<DWORD>(winget_buf.size()), winget_buf.data(), nullptr);
-    if (wg_len > 0 && wg_len < winget_buf.size()) {
-        winget_buf.resize(wg_len);
-        std::wstring cmd = L"\"" + winget_buf +
-            L"\" install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements --silent";
-        DWORD code = 1;
-        if (run_hidden_command_wait(cmd, 180000, &code) && code == 0) {
-            std::wstring detected = resolve_ffmpeg_exe_path(L"", get_this_module_dir_w(), get_parent_dir_w(tools_dir));
-            if (!detected.empty()) {
-                SetCursor(old_cursor);
-                out_ffmpeg_path = detected;
-                out_status_msg = L"Installed FFmpeg via WinGet: " + detected;
-                return true;
+    // Download official essentials ZIP into a temp staging dir, extract ONLY ffmpeg.exe into tools_dir, then clean up
+    SHCreateDirectoryExW(nullptr, tools_dir.c_str(), nullptr);
+    std::wstring tmp_dir = join_path_w(tools_dir, L".ffmpeg_tmp");
+    remove_directory_recursive_w(tmp_dir);
+    SHCreateDirectoryExW(nullptr, tmp_dir.c_str(), nullptr);
+
+    std::wstring zip_path = join_path_w(tmp_dir, L"ffmpeg-release-essentials.zip");
+    const wchar_t* url = L"https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+
+    HRESULT hr = URLDownloadToFileW(nullptr, url, zip_path.c_str(), 0, nullptr);
+    if (SUCCEEDED(hr) && file_exists_w(zip_path)) {
+        std::wstring tar_exe = expand_and_trim_path(L"%SystemRoot%\\System32\\tar.exe");
+        if (file_exists_w(tar_exe)) {
+            // Try extracting only bin/ffmpeg.exe first (fast, avoids extracting ffplay/ffprobe/docs)
+            std::wstring extract_only =
+                L"\"" + tar_exe + L"\" -xf \"" + zip_path + L"\" -C \"" + tmp_dir + L"\" \"*/bin/ffmpeg.exe\"";
+            DWORD code = 1;
+            run_hidden_command_wait(extract_only, 120000, &code);
+
+            std::wstring found = find_ffmpeg_recursive(tmp_dir, 3);
+            if (found.empty()) {
+                std::wstring extract_all =
+                    L"\"" + tar_exe + L"\" -xf \"" + zip_path + L"\" -C \"" + tmp_dir + L"\"";
+                run_hidden_command_wait(extract_all, 120000, &code);
+                found = find_ffmpeg_recursive(tmp_dir, 3);
             }
-        }
-    }
 
-    // Attempt 2: Download official release essentials ZIP into tools_dir and extract with Windows tar.exe
-    if (!tools_dir.empty()) {
-        SHCreateDirectoryExW(nullptr, tools_dir.c_str(), nullptr);
-        std::wstring zip_path = join_path_w(tools_dir, L"ffmpeg-release-essentials.zip");
-        const wchar_t* url = L"https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-
-        HRESULT hr = URLDownloadToFileW(nullptr, url, zip_path.c_str(), 0, nullptr);
-        if (SUCCEEDED(hr) && file_exists_w(zip_path)) {
-            std::wstring tar_exe = expand_and_trim_path(L"%SystemRoot%\\System32\\tar.exe");
-            if (file_exists_w(tar_exe)) {
-                std::wstring extract_cmd = L"\"" + tar_exe + L"\" -xf \"" + zip_path + L"\" -C \"" + tools_dir + L"\"";
-                DWORD code = 1;
-                run_hidden_command_wait(extract_cmd, 120000, &code);
-            }
-            DeleteFileW(zip_path.c_str());
-
-            std::wstring found = find_ffmpeg_recursive(tools_dir, 3);
             if (!found.empty()) {
-                SetCursor(old_cursor);
-                out_ffmpeg_path = found;
-                out_status_msg = L"Downloaded FFmpeg into tools folder: " + found;
-                return true;
+                std::wstring final_exe = join_path_w(tools_dir, L"ffmpeg.exe");
+                if (MoveFileExW(found.c_str(), final_exe.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    remove_directory_recursive_w(tmp_dir);
+                    SetCursor(old_cursor);
+                    out_ffmpeg_path = final_exe;
+                    out_status_msg = L"Installed ffmpeg.exe: " + final_exe;
+                    return true;
+                }
             }
-        } else {
-            DeleteFileW(zip_path.c_str());
         }
     }
 
+    remove_directory_recursive_w(tmp_dir);
     SetCursor(old_cursor);
     out_status_msg = L"Automatic FFmpeg download failed. Please install FFmpeg manually or browse to ffmpeg.exe.";
     return false;
 }
+
+namespace {
+uint32_t get_system_affinity_mask32() {
+    DWORD_PTR proc_mask = 0;
+    DWORD_PTR sys_mask = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) && sys_mask != 0) {
+        uint32_t m = static_cast<uint32_t>(sys_mask & 0xFFFFFFFFULL);
+        if (m != 0) return m;
+    }
+    return 0xFFFFFFFFu;
+}
+} // namespace
 
 uint32_t parse_affinity_mask(const char* text, bool* out_used_fallback) {
     if (out_used_fallback) *out_used_fallback = false;
@@ -409,33 +501,83 @@ uint32_t parse_affinity_mask(const char* text, bool* out_used_fallback) {
         return kDefaultAffinityMask;
     }
 
+    // Hex bitmask mode: "&h..." / "&H..." / "0x..." / "0X..."
+    bool is_hex_mask = false;
+    const char* num_start = text;
+    if ((text[0] == '&' && (text[1] == 'h' || text[1] == 'H')) ||
+        (text[0] == '0' && (text[1] == 'x' || text[1] == 'X'))) {
+        is_hex_mask = true;
+        num_start = text + 2;
+        if (*num_start == '\0' || std::isspace(static_cast<unsigned char>(*num_start)) ||
+            *num_start == '-' || *num_start == '+') {
+            if (out_used_fallback) *out_used_fallback = true;
+            return kDefaultAffinityMask;
+        }
+    }
+
     errno = 0;
     char* end_ptr = nullptr;
-    unsigned long long val = std::strtoull(text, &end_ptr, 0);
-    if (end_ptr == text || errno == ERANGE) {
+    unsigned long long val = std::strtoull(num_start, &end_ptr, is_hex_mask ? 16 : 10);
+    if (end_ptr == num_start || errno == ERANGE) {
         if (out_used_fallback) *out_used_fallback = true;
         return kDefaultAffinityMask;
     }
     while (*end_ptr && std::isspace(static_cast<unsigned char>(*end_ptr))) ++end_ptr;
-    if (*end_ptr != '\0' || val == 0ULL || val > 0xFFFFFFFFULL) {
+    if (*end_ptr != '\0') {
         if (out_used_fallback) *out_used_fallback = true;
         return kDefaultAffinityMask;
     }
 
-    return static_cast<uint32_t>(val);
+    if (is_hex_mask) {
+        if (val > 0xFFFFFFFFULL) {
+            if (out_used_fallback) *out_used_fallback = true;
+            return kDefaultAffinityMask;
+        }
+        return static_cast<uint32_t>(val); // 0 = All CPU Cores
+    }
+
+    // Plain decimal mode: 0 = All CPU Cores, 1..32 = 1-based Core #1..#32 (bit N-1)
+    if (val == 0ULL) {
+        return 0u;
+    }
+    if (val > 32ULL) {
+        if (out_used_fallback) *out_used_fallback = true;
+        return kDefaultAffinityMask;
+    }
+    return (1u << static_cast<uint32_t>(val - 1ULL));
 }
 
 std::wstring format_affinity_summary(const char* raw_text) {
     bool fallback = false;
     uint32_t mask = parse_affinity_mask(raw_text, &fallback);
+    const uint32_t sys_mask = get_system_affinity_mask32();
+
+    if (fallback) {
+        // Distinguish out-of-range decimal core number (e.g. 64) vs syntax error
+        const char* p = raw_text ? raw_text : "";
+        while (*p && std::isspace(static_cast<unsigned char>(*p))) ++p;
+        bool all_digits = (*p != '\0');
+        for (const char* q = p; *q && !std::isspace(static_cast<unsigned char>(*q)); ++q) {
+            if (!std::isdigit(static_cast<unsigned char>(*q))) { all_digits = false; break; }
+        }
+        return all_digits ? L"All CPU Cores (core not found)" : L"All CPU Cores (invalid)";
+    }
+
+    if (mask == 0u) {
+        return L"All CPU Cores";
+    }
+
+    if ((mask & sys_mask) == 0u) {
+        return L"All CPU Cores (core not found)";
+    }
 
     std::wstring cores;
     int count = 0;
     for (int bit = 0; bit < 32; ++bit) {
         if ((mask & (1u << bit)) != 0) {
-            if (!cores.empty()) cores += L", ";
             if (count < 4) {
-                cores += L"#" + std::to_wstring(bit);
+                if (!cores.empty()) cores += L", ";
+                cores += L"#" + std::to_wstring(bit + 1);
             }
             ++count;
         }
@@ -447,17 +589,16 @@ std::wstring format_affinity_summary(const char* raw_text) {
     wchar_t hex_buf[32]{};
     swprintf_s(hex_buf, L"0x%X", mask);
 
-    std::wstring summary = L"CPU " + cores + L" (" + hex_buf + L")";
-    if (fallback) {
-        summary += L" [fallback]";
-    }
-    return summary;
+    return (count == 1 ? L"Core " : L"Cores ") + cores + L" (" + hex_buf + L")";
 }
 
 std::wstring format_affinity_arg_for_playsound(const char* raw_text) {
     uint32_t mask = parse_affinity_mask(raw_text, nullptr);
+    const uint32_t sys_mask = get_system_affinity_mask32();
+    uint32_t eff = (mask == 0u || (mask & sys_mask) == 0u) ? sys_mask : (mask & sys_mask);
+    if (eff == 0u) eff = sys_mask;
     wchar_t buf[32]{};
-    swprintf_s(buf, L"0x%X", mask);
+    swprintf_s(buf, L"0x%X", eff);
     return buf;
 }
 
@@ -573,7 +714,7 @@ std::wstring get_effective_wav_dir_w(const char* override_utf8) {
         return get_full_path_w(dir);
     }
     std::wstring prof = get_fb2k_profile_dir_w();
-    return join_path_w(prof, L"fb2k-playsound");
+    return join_path_w(prof, L"foo_yt-dlp");
 }
 
 std::wstring get_target_wav_path_w(const char* override_wav_dir_utf8) {
@@ -598,15 +739,32 @@ std::wstring get_effective_youtube_dir_w(const char* override_utf8) {
     std::wstring raw = override_utf8 ? utf8_to_wide(override_utf8) : utf8_to_wide(cfg_youtube_dir.get().c_str());
     std::wstring dir = expand_and_trim_path(raw);
     if (dir.empty()) {
-        dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"fb2k-playsound"), L"youtube_cache");
+        dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"foo_yt-dlp"), L"youtube_cache");
     } else {
         dir = get_full_path_w(dir);
     }
     return dir;
 }
 
+bool open_url_in_browser(const std::wstring& url, const std::wstring& browser_exe) {
+    if (url.empty()) return false;
+    std::wstring exe = expand_and_trim_path(browser_exe);
+    if (!exe.empty() && file_exists_w(exe)) {
+        std::wstring arg = L"\"" + url + L"\"";
+        HINSTANCE rc = ShellExecuteW(nullptr, L"open", exe.c_str(), arg.c_str(), nullptr, SW_SHOWNORMAL);
+        return reinterpret_cast<INT_PTR>(rc) > 32;
+    }
+    HINSTANCE rc = ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(rc) > 32;
+}
+
+std::wstring get_effective_browser_exe_w(const char* override_utf8) {
+    std::wstring configured = override_utf8 ? utf8_to_wide(override_utf8) : utf8_to_wide(cfg_browser_path.get().c_str());
+    return expand_and_trim_path(configured);
+}
+
 std::wstring get_ytdlp_exe_path_w() {
-    return join_path_w(join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"fb2k-playsound"), L"tools"), L"yt-dlp.exe");
+    return join_path_w(join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"foo_yt-dlp"), L"tools"), L"yt-dlp.exe");
 }
 
 uint32_t get_effective_flying_overlap_ms() {

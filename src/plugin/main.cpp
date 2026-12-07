@@ -4,12 +4,12 @@
 #include "youtube_manager.h"
 
 DECLARE_COMPONENT_VERSION(
-    "fb2k-playsound",
+    "YT-DLP Audio Bridge",
     "0.2.0",
-    "fb2k-playsound (foo_fb2k_playsound.dll)\n"
-    "High-fidelity 24-bit PCM WAV (pcm_s24le) + playsound.exe (sndPlaySoundA) output bridge & direct yt-dlp YouTube integration for foobar2000 v2.0+.");
+    "YT-DLP Audio Bridge (foo_yt-dlp.dll)\n"
+    "Direct yt-dlp YouTube integration, FFmpeg media audio decoder, and 24-bit PCM WAV (pcm_s24le) + playsound.exe output bridge for foobar2000 v2.0+.");
 
-VALIDATE_COMPONENT_FILENAME("foo_fb2k_playsound.dll");
+VALIDATE_COMPONENT_FILENAME("foo_yt-dlp.dll");
 
 FOOBAR2000_IMPLEMENT_CFG_VAR_DOWNGRADE;
 

@@ -82,14 +82,14 @@ void maybe_offer_ffmpeg_install_async() {
         std::wstring already = get_effective_ffmpeg_exe_w();
         if (!already.empty()) return;
 
-        std::wstring tools_dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"fb2k-playsound"), L"tools");
+        std::wstring tools_dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"foo_yt-dlp"), L"tools");
         std::wstring installed;
         std::wstring msg;
         if (install_ffmpeg_interactive(core_api::get_main_window(), tools_dir, installed, msg)) {
             cfg_ffmpeg_path = wide_to_utf8(installed).c_str();
-            FB2K_console_formatter() << "fb2k-playsound: " << wide_to_utf8(msg).c_str();
+            FB2K_console_formatter() << "foo_yt-dlp: " << wide_to_utf8(msg).c_str();
         } else if (!msg.empty()) {
-            FB2K_console_formatter() << "fb2k-playsound: " << wide_to_utf8(msg).c_str();
+            FB2K_console_formatter() << "foo_yt-dlp: " << wide_to_utf8(msg).c_str();
         }
     });
 }
@@ -148,7 +148,7 @@ public:
     }
 
     static void g_enum_devices(output_device_enum_callback& p_callback) {
-        p_callback.on_device(guid_device_fb2k_playsound, "fb2k-playsound (playsound.exe)");
+        p_callback.on_device(guid_device_fb2k_playsound, "YT-DLP Audio Bridge (playsound.exe)");
     }
 
     static GUID g_get_guid() {
@@ -156,7 +156,7 @@ public:
     }
 
     static const char* g_get_name() {
-        return "fb2k-playsound (playsound.exe)";
+        return "YT-DLP Audio Bridge (playsound.exe)";
     }
 
     static bool g_advanced_settings_query() { return false; }
@@ -478,7 +478,7 @@ protected:
                             }
                             return;
                         }
-                        FB2K_console_formatter() << "fb2k-playsound: 2nd playsound.exe failed on 20s handoff: "
+                        FB2K_console_formatter() << "foo_yt-dlp: 2nd playsound.exe failed on 20s handoff: "
                                                  << wide_to_utf8(ps_err).c_str();
                         m_waiting_seam_handoff = false;
                         m_head_segment_start_qpc = 0;
@@ -511,7 +511,7 @@ protected:
                     m_hold_eos_tail = false;
                 } else {
                     // External mid-track kill or immediate exit of playsound.exe -> stop foobar2000 cleanly
-                    FB2K_console_formatter() << "fb2k-playsound: playsound.exe exited early (code="
+                    FB2K_console_formatter() << "foo_yt-dlp: playsound.exe exited early (code="
                                              << static_cast<uint32_t>(exit_code)
                                              << ", elapsed=" << seg_elapsed << "s); stopping playback.";
                     freeze_clock_at(now);
@@ -949,7 +949,7 @@ private:
 
             const std::wstring target_wav = get_target_wav_path_w();
             if (!move_file_replace_with_retry(next_wav, target_wav, 40, 10)) {
-                FB2K_console_formatter() << "fb2k-playsound: Failed to pre-write image.wav before 20s handoff.";
+                FB2K_console_formatter() << "foo_yt-dlp: Failed to pre-write image.wav before 20s handoff.";
                 delete_file_with_retry(next_wav, 4, 10);
                 m_seam_ready.store(-1, std::memory_order_release);
                 signal_trigger();
@@ -1012,7 +1012,7 @@ private:
         std::lock_guard<std::mutex> g(m_prep_mutex);
         m_prep_thread = std::thread([this, track, offset = m_active_offset_sec, mode, target_wav, playsound_exe, ffmpeg_exe, affinity_arg]() {
             if (playsound_exe.empty() || !file_exists_w(playsound_exe)) {
-                FB2K_console_formatter() << "fb2k-playsound: playsound.exe not found! Check Preferences > Tools > fb2k-playsound.";
+                FB2K_console_formatter() << "foo_yt-dlp: playsound.exe not found! Check Preferences > Tools > YT-DLP Audio Bridge.";
                 m_prep_result.store(-1, std::memory_order_release);
                 signal_trigger();
                 return;
@@ -1020,7 +1020,7 @@ private:
 
             std::wstring reg_err;
             if (!sync_sound_alias_registry(target_wav, nullptr, &reg_err)) {
-                FB2K_console_formatter() << "fb2k-playsound: Registry sync failed: " << wide_to_utf8(reg_err).c_str();
+                FB2K_console_formatter() << "foo_yt-dlp: Registry sync failed: " << wide_to_utf8(reg_err).c_str();
                 m_prep_result.store(-1, std::memory_order_release);
                 signal_trigger();
                 return;
@@ -1040,7 +1040,7 @@ private:
                     &render_err,
                     &is_partial_head)) {
                 if (!m_cancel_prep.load(std::memory_order_acquire)) {
-                    FB2K_console_formatter() << "fb2k-playsound: WAV render failed: " << wide_to_utf8(render_err).c_str();
+                    FB2K_console_formatter() << "foo_yt-dlp: WAV render failed: " << wide_to_utf8(render_err).c_str();
                 }
                 m_prep_result.store(-1, std::memory_order_release);
                 signal_trigger();
@@ -1063,7 +1063,7 @@ private:
                         if (trig) SetEvent(trig);
                     },
                     &ps_err)) {
-                FB2K_console_formatter() << "fb2k-playsound: Failed to start playsound.exe: " << wide_to_utf8(ps_err).c_str();
+                FB2K_console_formatter() << "foo_yt-dlp: Failed to start playsound.exe: " << wide_to_utf8(ps_err).c_str();
                 m_prep_result.store(-1, std::memory_order_release);
                 signal_trigger();
                 return;

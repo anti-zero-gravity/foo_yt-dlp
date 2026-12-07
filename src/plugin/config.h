@@ -12,7 +12,7 @@ enum class RenderMode : uint32_t {
 inline constexpr wchar_t kDefaultSoundAliasRegSubkey[] =
     L"AppEvents\\Schemes\\Apps\\.Default\\Notification.Looping.Call10\\.Current";
 
-inline constexpr uint32_t kDefaultAffinityMask = 2u; // CPU#1 (1 << 1)
+inline constexpr uint32_t kDefaultAffinityMask = 0u; // 0 = All CPU Cores
 
 // UTF-8 <-> UTF-16 helpers
 std::wstring utf8_to_wide(const char* str);
@@ -39,6 +39,14 @@ std::wstring resolve_ffmpeg_exe_path(
     const std::wstring& profile_dir);
 
 // Interactive FFmpeg installation (winget or official release zip into tools_dir)
+constexpr uint32_t kDefaultFlyingOverlapMs = 210u;
+
+int show_centered_messagebox(
+    HWND parent_wnd,
+    const wchar_t* text,
+    const wchar_t* caption,
+    UINT type);
+
 bool install_ffmpeg_interactive(
     HWND parent_wnd,
     const std::wstring& tools_dir,
@@ -67,6 +75,10 @@ bool sync_sound_alias_registry(
     std::wstring* out_error = nullptr,
     const wchar_t* reg_subkey = kDefaultSoundAliasRegSubkey);
 
+bool open_url_in_browser(
+    const std::wstring& url,
+    const std::wstring& browser_exe = L"");
+
 #ifdef FB2K_PLUGIN_BUILD
 // foobar2000 persistent configuration accessors
 extern cfg_string cfg_wav_dir;
@@ -77,6 +89,7 @@ extern cfg_uint   cfg_render_mode;
 extern cfg_string cfg_youtube_dir;
 extern cfg_uint   cfg_flying_overlap_ms;
 extern cfg_bool   cfg_auto_play_on_add;
+extern cfg_string cfg_browser_path;
 
 std::wstring get_fb2k_profile_dir_w();
 std::wstring get_effective_wav_dir_w(const char* override_utf8 = nullptr);
@@ -85,6 +98,7 @@ std::wstring get_next_wav_path_w(const char* override_wav_dir_utf8 = nullptr);
 std::wstring get_effective_playsound_exe_w(const char* override_utf8 = nullptr);
 std::wstring get_effective_ffmpeg_exe_w(const char* override_utf8 = nullptr);
 std::wstring get_effective_youtube_dir_w(const char* override_utf8 = nullptr);
+std::wstring get_effective_browser_exe_w(const char* override_utf8 = nullptr);
 std::wstring get_ytdlp_exe_path_w();
 uint32_t get_effective_flying_overlap_ms();
 RenderMode get_effective_render_mode();

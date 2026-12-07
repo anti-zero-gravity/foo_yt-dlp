@@ -311,17 +311,17 @@ void YoutubeManager::start_ytdlp_maintenance_async() {
         ensure_directory_exists(tools_dir);
 
         if (!file_exists_w(ytdlp_exe)) {
-            FB2K_console_formatter() << "fb2k-playsound: Downloading yt-dlp.exe (nightly)...";
+            FB2K_console_formatter() << "foo_yt-dlp: Downloading yt-dlp.exe (nightly)...";
             std::wstring tmp_exe = ytdlp_exe + L".downloading";
             DeleteFileW(tmp_exe.c_str());
             HRESULT hr = URLDownloadToFileW(nullptr, kYtdlpNightlyUrl, tmp_exe.c_str(), 0, nullptr);
             if (SUCCEEDED(hr) && file_exists_w(tmp_exe)) {
                 MoveFileExW(tmp_exe.c_str(), ytdlp_exe.c_str(), MOVEFILE_REPLACE_EXISTING);
-                FB2K_console_formatter() << "fb2k-playsound: yt-dlp.exe (nightly) ready at "
+                FB2K_console_formatter() << "foo_yt-dlp: yt-dlp.exe (nightly) ready at "
                                          << wide_to_utf8(ytdlp_exe).c_str();
             } else {
                 DeleteFileW(tmp_exe.c_str());
-                FB2K_console_formatter() << "fb2k-playsound: Failed to download yt-dlp.exe (HRESULT=0x"
+                FB2K_console_formatter() << "foo_yt-dlp: Failed to download yt-dlp.exe (HRESULT=0x"
                                          << pfc::format_hex(static_cast<uint32_t>(hr)) << ").";
             }
         } else if (!m_shutting_down.load(std::memory_order_acquire)) {
@@ -337,7 +337,7 @@ void YoutubeManager::start_ytdlp_maintenance_async() {
                 nullptr,
                 &code);
             if (!m_shutting_down.load(std::memory_order_acquire)) {
-                FB2K_console_formatter() << "fb2k-playsound: yt-dlp nightly check (code="
+                FB2K_console_formatter() << "foo_yt-dlp: yt-dlp nightly check (code="
                                          << static_cast<uint32_t>(code) << "): "
                                          << (last_line.empty() ? "done" : last_line.c_str());
             }
@@ -698,7 +698,7 @@ void YoutubeManager::run_download_for_id(const std::string& video_id) {
             }
         }
         if (log_now) {
-            FB2K_console_formatter() << "fb2k-playsound: ffmpeg.exe not found; YouTube metadata embedding will be skipped.";
+            FB2K_console_formatter() << "foo_yt-dlp: ffmpeg.exe not found; YouTube metadata embedding will be skipped.";
         }
     }
 
@@ -1222,7 +1222,7 @@ bool YoutubeManager::wait_for_local_file(
             }
         }
 
-        m_cv.wait_for(lk, std::chrono::milliseconds(100));
+        m_cv.wait_for(lk, std::chrono::milliseconds(20));
     }
 }
 
@@ -1232,10 +1232,10 @@ std::string YoutubeManager::allocate_query_token() {
     return "q_" + std::to_string(seq);
 }
 
-void YoutubeManager::add_urls_to_active_playlist_async(std::vector<std::string> urls, bool insert_after_selection) {
+void YoutubeManager::add_urls_to_active_playlist_async(std::vector<std::string> urls, bool insert_before_selection) {
     if (urls.empty() || m_shutting_down.load(std::memory_order_acquire)) return;
 
-    auto run_on_main = [this, urls = std::move(urls), insert_after_selection]() {
+    auto run_on_main = [this, urls = std::move(urls), insert_before_selection]() {
         try {
             auto pm = playlist_manager::get();
             t_size pl = pm->get_active_playlist();
@@ -1246,15 +1246,14 @@ void YoutubeManager::add_urls_to_active_playlist_async(std::vector<std::string> 
 
             t_size item_count = pm->playlist_get_item_count(pl);
             t_size insert_pos = item_count;
-            if (insert_after_selection && item_count > 0) {
+            if (insert_before_selection && item_count > 0) {
                 pfc::bit_array_bittable sel_mask(item_count);
                 pm->playlist_get_selection_mask(pl, sel_mask);
-                t_size last_sel = pfc_infinite;
                 for (t_size i = 0; i < item_count; ++i) {
-                    if (sel_mask[i]) last_sel = i;
-                }
-                if (last_sel != pfc_infinite) {
-                    insert_pos = last_sel + 1;
+                    if (sel_mask[i]) {
+                        insert_pos = i;
+                        break;
+                    }
                 }
             }
 
@@ -1481,7 +1480,7 @@ void YoutubeManager::expand_placeholder_url_async(
         std::string pl_title;
         std::string err;
         if (!expand_url(raw_url, entries, &pl_title, nullptr, &err) || entries.empty()) {
-            FB2K_console_formatter() << "fb2k-playsound: Failed to expand YouTube URL ("
+            FB2K_console_formatter() << "foo_yt-dlp: Failed to expand YouTube URL ("
                                      << raw_url.c_str() << "): " << err.c_str();
             fb2k::inMainThread([this, ph_url]() {
                 try {

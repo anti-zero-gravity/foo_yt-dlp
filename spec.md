@@ -57,7 +57,7 @@
 2. **実行ファイルパスと `ffmpeg.exe` 自動検出・自動導入**:
    - `playsound.exe`: 既定はプラグイン（`.fb2k-component`）同梱の 32bit `playsound.exe` を自動参照し、任意パスへの変更も可能とする。
    - `ffmpeg.exe`: 設定値 → プラグイン管理フォルダ → 環境変数 `Path` → WinGet 標準配置先の順で自動検出する。未検出時はユーザーへ確認ダイアログを表示し、承認された場合は自動取得（`winget` または公式リリースビルド取得）してパスを自動設定できる機能（および手動参照ボタン）を備える。
-3. **CPU アフィニティ設定**: `playsound.exe` に渡す対象論理 CPU コア（チェックボックスまたはマスク値指定、既定フォールバックは `CPU#1` = `2`）。
+3. **CPU コア設定（`CPU Core (&h=mask)`）**: `0`（既定）＝ `All CPU Cores`（`GetProcessAffinityMask` で取得した実行環境の実全コアマスクを `playsound.exe` へ渡す）、`1〜32` ＝ 1 始まりの単一コア番号（`Core #N`）、`&h`（または `0x`）付き ＝ 16 進ビットマスク。実環境に存在しないコア指定時は `All CPU Cores (core not found)` と表示し全コアへ安全フォールバックする。
 4. **変換・DSP モード設定**: `ffmpeg` 直接変換を優先するか、fb2k の DSP（EQ 等）通過後ストリームのレンダリングを有効にするかの設定（必要に応じて切替または自動判定）。
 5. **システムサウンド・レジストリの自動書き換え**:
    - **キー**: `HKEY_CURRENT_USER\AppEvents\Schemes\Apps\.Default\Notification.Looping.Call10\.Current`
@@ -124,20 +124,22 @@
     - `youtube_cache\`（YouTube 音声の既定保存先）
 
 ### 5.2 `yt-dlp.exe`（nightly）管理
-- プラグイン管理フォルダ（`<profile>\fb2k-playsound\tools\yt-dlp.exe`）の `yt-dlp.exe` を使用する（UI 設定オプションは設けない）。
+- プラグイン管理フォルダ（`<profile>\foo_yt-dlp\tools\yt-dlp.exe`）の `yt-dlp.exe` を使用する（UI 設定オプションは設けない）。
 - foobar2000 起動時にバックグラウンド（`CREATE_NO_WINDOW`）で **`yt-dlp.exe -U --update-to nightly`** を自動実行し、常に最新状態を維持する。
 
 ### 5.3 Preferences / メニュー設定項目
-1. **YouTube Cache Directory**: ダウンロードした音声ファイルの保存先フォルダ（空欄時の既定は `<profile>\fb2k-playsound\youtube_cache`、任意フォルダへ変更可能）。
-2. **Flying Overlap (ms)**: 20秒先行分割再生における後半 WAV への先行切り替え時間（既定 **`80` ms**、範囲 `0–1000` ms）。
+1. **YouTube Cache Directory（`WebM Cache`）**: ダウンロードした音声ファイルの保存先フォルダ（空欄時の既定は `<profile>\foo_yt-dlp\youtube_cache`、任意フォルダへ変更可能）。
+2. **Flying Overlap (ms)**: 20秒先行分割再生における後半 WAV への先行切り替え時間（既定 **`210` ms**、範囲 `0–1000` ms）。
 3. **Auto-play on Add**（チェック付きトグル、既定 **ON**）: プレイリスト右クリックメニューおよび `File` メニューに配置し、ON 時は URL 追加と同時に自動で再生（20秒早出し再生）を開始する。
+4. **Open URL in Browser**: プレイリスト右クリックメニューの `Add YouTube URL from Clipboard` と `Auto-play on Add` の間に配置。選択中トラックの URL（パス → 埋め込みタグ `PURL`/`COMMENT`/`WWW`/`URL`/`WEBPAGE` → キャッシュファイル名 `[video_id]` の順で解決）を指定ブラウザ（Preferences の `Browser` 欄が空欄の場合は Windows 既定ブラウザ）で開く（URL なし曲はグレーアウト）。
+5. **`ffmpeg.exe` 自動導入**: Preferences の `Auto / Install` ボタンまたは未検出時ダイアログで、親ウィンドウ（Preferences 等）中央へ短い英語の確認ダイアログ（導入先ディレクトリおよび約 200MB+ 容量を明示）を表示し、承認時のみ公式 essentials ZIP から **`tools\ffmpeg.exe` のみ**を抽出配置する。
 
 ### 5.4 URL 追加経路・0ms 即時表示・進捗遷移・再生優先クローラー
 - **競合コンポーネント**: `foo_youtube` とは YouTube URL の処理が競合するため併用不可（公開時も無効化・削除を案内）。
 - **URL 追加の 3 経路と挿入位置**:
   1. ブラウザからの URL ドラッグ＆ドロップ（`youtube_playlist_loader` の `text/html` インターセプト ＋ HTTP 403 時フォールバック用 `youtube_link_resolver`）
   2. `File > Add location...`（`Ctrl+U`）
-  3. **`File > Add YouTube URL from Clipboard`**（プレイリスト末尾へ挿入）および **プレイリスト右クリックメニュー `Add YouTube URL from Clipboard`**（トラック選択中は選択範囲の最後のトラックの直後へ挿入、未選択時は末尾へ挿入）
+  3. **`File > Add YouTube URL from Clipboard`**（ショートカット経由含む）および **プレイリスト右クリックメニュー `Add YouTube URL from Clipboard`**: いずれもトラック選択中は**選択範囲の最初のトラックの直前**へ挿入（先頭トラック選択時はプレイリスト先頭 `index 0` へ挿入）、未選択時はプレイリスト末尾へ挿入。
 - **0ms 即時プレイリスト表示（保存クエリ進行中）**:
   - 上記 3 経路のいずれでも操作直後（0ms）にまず **`[QUERYING] Saving query...`** 行をプレイリストへ1行挿入して受付完了を即座に示す。
   - `Auto-play on Add` が ON の単体動画 URL 追加時は事前の `yt-dlp -J` 二重起動を省略して直ちに 20秒早出し再生を開始する。
@@ -183,4 +185,13 @@
 - **Phase B（20秒先行分割再生 / 早出し再生）**:
   - 未キャッシュ動画の再生開始時、`yt-dlp -f bestaudio --no-playlist -o -` の標準出力を `ffmpeg -i pipe:0 [-ss <offset>] -t 20.000 -vn -acodec pcm_s24le` へパイプ直結（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` による単一ハンドル継承）し、先頭 **20 秒分** の `image.wav` のみを先行生成して 1 本目 `playsound.exe` で即再生開始する（20 秒未満の短い動画は 1 本目で自然終了）。
   - 20 秒再生中に裏で全量キャッシュ保存（`.webm` 等）と `offset + 20s` 以降の残り区間 WAV 生成を完了させ、**20 秒到達より前に `image.wav` を後半 WAV へ書き換えて待機**する。
-  - 第 1 セグメント終了の **Flying Overlap（既定 `80` ms）手前** 時点では、1 本目の `playsound.exe` を強制終了せず自然終了（exit code 0）に任せたまま、**2 本目の `playsound.exe` を起動して QPC 時計を引き継ぐのみ**とする（`playsound.exe` の強制終了は停止・一時停止・シーク・曲変更・終了時のみ）。
+  - 第 1 セグメント終了の **Flying Overlap（既定 `210` ms）手前** 時点では、1 本目の `playsound.exe` を強制終了せず自然終了（exit code 0）に任せたまま、**2 本目の `playsound.exe` を起動して QPC 時計を引き継ぐのみ**とする（`playsound.exe` の強制終了は停止・一時停止・シーク・曲変更・終了時のみ）。
+
+---
+
+## 6. コンポーネント名称（`YT-DLP Audio Bridge` / `foo_yt-dlp`）および FFmpeg メディア音声デコーダ（`ffmpeg_media_input`）
+- **コンポーネント名・配布パッケージ**: 画面表示名 **`YT-DLP Audio Bridge`**（Components 一覧・Preferences `Tools > YT-DLP Audio Bridge`・出力デバイス名 `YT-DLP Audio Bridge (playsound.exe)`）、DLL / パッケージ名 **`foo_yt-dlp.dll` / `dist/foo_yt-dlp.fb2k-component`**、プロファイル内データフォルダ **`<profile>\foo_yt-dlp`**（`youtube_cache` / `tools`）へ統一。
+- **FFmpeg メディア音声デコーダ（`ffmpeg_media_input`）**:
+  - foobar2000 標準デコーダが非対応の動画・放送コンテナ拡張子（`.ts`, `.m2ts`, `.mts`, `.mpeg`, `.mpg`, `.vob`, `.flv`, `.avi`, `.wmv`, `.asf`, `.mov`, `.m4v`, `.3gp`, `.ogv`, `.rm`, `.rmvb`, `.mxf`, `.wtv`, `.dvr-ms`, `.nut` 等）を引き受ける単曲 `input` サービス（`mp3`/`flac`/`wav`/`mp4`/`mkv`/`webm` 等の標準形式は横取りしない）。
+  - `open()` / `get_info()` で `ffmpeg.exe -nostdin -hide_banner -i <path>` によるヘッダプローブを行い、曲長・音声コーデック・サンプリングレート・チャンネル数・ビットレート・メタデータを取得（音声ストリーム無しや `ffmpeg.exe` 未導入時は `exception_io_unsupported_format`）。
+  - `decode_run()` / `decode_seek()` で `ffmpeg.exe [-ss <pos>] -i <path> -vn -f f32le pipe:1` から実音声 float32 PCM を供給し、`WAV Render Mode`（`FFmpeg Direct` / `foobar2000 Decoder + Active DSP Chain`）のどちらでもシーク・Waveform Minibar・Spectrum Analyzer・DSP 適用が動作する。

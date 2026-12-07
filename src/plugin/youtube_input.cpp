@@ -29,21 +29,21 @@ std::string read_clipboard_utf8() {
     return result;
 }
 
-void trigger_add_from_clipboard(bool insert_after_selection) {
+void trigger_add_from_clipboard(bool insert_before_selection) {
     std::string clip = read_clipboard_utf8();
     auto urls = extract_youtube_urls_from_text(clip);
     if (urls.empty()) {
-        FB2K_console_formatter() << "fb2k-playsound: No YouTube URL found in clipboard.";
+        FB2K_console_formatter() << "foo_yt-dlp: No YouTube URL found in clipboard.";
         ::MessageBoxW(
             core_api::get_main_window(),
             L"No YouTube URL was found in the clipboard.\nCopy a YouTube video or playlist URL first.",
-            L"fb2k-playsound: Add YouTube URL",
+            L"YT-DLP Audio Bridge: Add YouTube URL",
             MB_OK | MB_ICONINFORMATION);
         return;
     }
-    FB2K_console_formatter() << "fb2k-playsound: Queuing " << static_cast<uint32_t>(urls.size())
+    FB2K_console_formatter() << "foo_yt-dlp: Queuing " << static_cast<uint32_t>(urls.size())
                              << " YouTube URL(s) from clipboard...";
-    YoutubeManager::instance().add_urls_to_active_playlist_async(std::move(urls), insert_after_selection);
+    YoutubeManager::instance().add_urls_to_active_playlist_async(std::move(urls), insert_before_selection);
 }
 
 // ============================================================================
@@ -188,7 +188,7 @@ public:
     }
 
     static GUID g_get_guid() { return guid_input_youtube; }
-    static const char* g_get_name() { return "fb2k-playsound YouTube"; }
+    static const char* g_get_name() { return "YT-DLP Audio Bridge YouTube"; }
 
 private:
     static constexpr uint32_t kDummySampleRate = 48000;
@@ -332,7 +332,7 @@ public:
 
     void execute(t_uint32 p_index, service_ptr_t<service_base>) override {
         if (p_index == 0) {
-            trigger_add_from_clipboard(false);
+            trigger_add_from_clipboard(true);
         } else {
             cfg_auto_play_on_add = !cfg_auto_play_on_add.get();
         }
@@ -341,22 +341,103 @@ public:
 
 static mainmenu_commands_factory_t<youtube_clipboard_mainmenu> g_youtube_clipboard_mainmenu_factory;
 
+std::string extract_first_http_url(const char* text) {
+    if (!text || !*text) return {};
+    std::string s(text);
+    size_t pos = s.find("https://");
+    if (pos == std::string::npos) pos = s.find("http://");
+    if (pos == std::string::npos) return {};
+    size_t end = pos;
+    while (end < s.size()) {
+        unsigned char c = static_cast<unsigned char>(s[end]);
+        if (c <= 0x20 || c == '"' || c == '\'' || c == '<' || c == '>' || c == ')' || c == ']') break;
+        ++end;
+    }
+    return (end > pos + 8) ? s.substr(pos, end - pos) : std::string();
+}
+
+std::string resolve_track_browser_url(const metadb_handle_ptr& track) {
+    if (track.is_empty()) return {};
+    const char* path = track->get_path();
+    if (path && *path) {
+        if (is_youtube_url(path) && !is_yt_query_placeholder_url(path)) {
+            std::string vid = extract_video_id(path);
+            if (!vid.empty()) return make_watch_url(vid);
+            if (_strnicmp(path, "yt+http", 7) == 0) return std::string(path + 3);
+            return std::string(path);
+        }
+        if (_strnicmp(path, "https://", 8) == 0 || _strnicmp(path, "http://", 7) == 0) {
+            return std::string(path);
+        }
+    }
+
+    file_info_impl info;
+    if (track->get_info(info)) {
+        static const char* const kUrlFields[] = { "PURL", "WWW", "URL", "WEBPAGE", "COMMENT", "DESCRIPTION" };
+        for (const char* field : kUrlFields) {
+            const t_size n = info.meta_get_count_by_name(field);
+            for (t_size i = 0; i < n; ++i) {
+                std::string found = extract_first_http_url(info.meta_get(field, i));
+                if (!found.empty()) return found;
+            }
+        }
+    }
+
+    // Fallback: extract [video_id] from cached YouTube filename "{ts}_[{id}][...].ext"
+    if (path && *path) {
+        std::string p(path);
+        size_t slash = p.find_last_of("/\\");
+        std::string fname = (slash != std::string::npos) ? p.substr(slash + 1) : p;
+        size_t pos = fname.find("_[");
+        if (pos != std::string::npos && pos + 2 + 11 + 2 <= fname.size()) {
+            std::string cand = fname.substr(pos + 2, 11);
+            bool valid_id = (fname[pos + 13] == ']' && fname[pos + 14] == '[');
+            for (char c : cand) {
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) {
+                    valid_id = false;
+                    break;
+                }
+            }
+            if (valid_id) {
+                return make_watch_url(cand);
+            }
+        }
+    }
+    return {};
+}
+
 class youtube_clipboard_contextmenu : public contextmenu_item_simple {
 public:
-    unsigned get_num_items() override { return 2; }
+    unsigned get_num_items() override { return 3; }
 
     void get_item_name(unsigned p_index, pfc::string_base& p_out) override {
-        p_out = (p_index == 0) ? "Add YouTube URL from Clipboard" : "Auto-play on Add";
+        if (p_index == 0) {
+            p_out = "Add YouTube URL from Clipboard";
+        } else if (p_index == 1) {
+            p_out = "Open URL in Browser";
+        } else {
+            p_out = "Auto-play on Add";
+        }
     }
 
     bool context_get_display(
         unsigned p_index,
-        metadb_handle_list_cref,
+        metadb_handle_list_cref p_data,
         pfc::string_base& p_out,
         unsigned& p_displayflags,
         const GUID&) override {
         get_item_name(p_index, p_out);
         if (p_index == 1) {
+            bool has_url = false;
+            const t_size cnt = p_data.get_count();
+            for (t_size i = 0; i < cnt && i < 16; ++i) {
+                if (!resolve_track_browser_url(p_data[i]).empty()) {
+                    has_url = true;
+                    break;
+                }
+            }
+            p_displayflags = has_url ? 0 : FLAG_DISABLED_GRAYED;
+        } else if (p_index == 2) {
             p_displayflags = cfg_auto_play_on_add.get() ? FLAG_CHECKED : 0;
         } else {
             p_displayflags = 0;
@@ -373,21 +454,40 @@ public:
         return context_get_display(n, data, p_out, displayflags, caller);
     }
 
-    void context_command(unsigned p_index, metadb_handle_list_cref, const GUID&) override {
+    void context_command(unsigned p_index, metadb_handle_list_cref p_data, const GUID&) override {
         if (p_index == 0) {
             trigger_add_from_clipboard(true);
+        } else if (p_index == 1) {
+            const std::wstring browser_exe = get_effective_browser_exe_w();
+            std::vector<std::string> opened;
+            const t_size cnt = p_data.get_count();
+            for (t_size i = 0; i < cnt && opened.size() < 10; ++i) {
+                std::string url = resolve_track_browser_url(p_data[i]);
+                if (url.empty()) continue;
+                bool dup = false;
+                for (const auto& u : opened) {
+                    if (u == url) { dup = true; break; }
+                }
+                if (dup) continue;
+                opened.push_back(url);
+                open_url_in_browser(utf8_to_wide(url), browser_exe);
+            }
         } else {
             cfg_auto_play_on_add = !cfg_auto_play_on_add.get();
         }
     }
 
     GUID get_item_guid(unsigned p_index) override {
-        return (p_index == 0) ? guid_contextmenu_add_youtube_url : guid_contextmenu_toggle_autoplay;
+        if (p_index == 0) return guid_contextmenu_add_youtube_url;
+        if (p_index == 1) return guid_contextmenu_open_url_browser;
+        return guid_contextmenu_toggle_autoplay;
     }
 
     bool get_item_description(unsigned p_index, pfc::string_base& p_out) override {
         if (p_index == 0) {
-            p_out = "Adds YouTube URL(s) from the clipboard immediately after the selected track.";
+            p_out = "Adds YouTube URL(s) from the clipboard immediately before the selected track.";
+        } else if (p_index == 1) {
+            p_out = "Opens the selected track's URL in the configured browser (or default browser).";
         } else {
             p_out = "Automatically starts 20s early-play when a YouTube URL is added.";
         }

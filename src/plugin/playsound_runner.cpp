@@ -208,11 +208,11 @@ void PlaysoundRunner::stop() {
         // Restore normal scheduling right before termination so IDLE/background APC rundown cannot stall
         SetPriorityClass(proc_to_kill, NORMAL_PRIORITY_CLASS);
         TerminateProcess(proc_to_kill, 0);
-        DWORD waited = WaitForSingleObject(proc_to_kill, 1000);
+        DWORD waited = WaitForSingleObject(proc_to_kill, 50);
         if (waited == WAIT_OBJECT_0) {
             CloseHandle(proc_to_kill);
         } else {
-            // Reap asynchronously if kernel audio driver cleanup takes >250ms, never blocking caller
+            // Reap asynchronously if kernel audio driver cleanup takes >50ms, never blocking seek/flush
             std::thread([proc_to_kill]() {
                 WaitForSingleObject(proc_to_kill, 5000);
                 CloseHandle(proc_to_kill);

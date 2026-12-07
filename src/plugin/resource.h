@@ -31,3 +31,5 @@
 #define IDC_BTN_BROWSE_YT_DIR           1017
 #define IDC_LBL_YT_DIR_STATUS           1018
 #define IDC_EDIT_FLYING_MS              1019
+#define IDC_EDIT_BROWSER_PATH           1020
+#define IDC_BTN_BROWSE_BROWSER          1021

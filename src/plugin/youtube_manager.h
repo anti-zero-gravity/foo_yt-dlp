@@ -81,7 +81,7 @@ public:
         std::wstring* out_error = nullptr);
 
     // Add one or more YouTube URLs immediately (0ms [QUERYING] row on main thread, then async expand/play)
-    void add_urls_to_active_playlist_async(std::vector<std::string> urls, bool insert_after_selection = false);
+    void add_urls_to_active_playlist_async(std::vector<std::string> urls, bool insert_before_selection = false);
 
     // Allocate unique token for 0ms D&D / Add location placeholder row and expand it asynchronously
     std::string allocate_query_token();

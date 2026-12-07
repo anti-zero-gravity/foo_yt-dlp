@@ -3,6 +3,7 @@
 #include "../src/plugin/playsound_runner.h"
 #include "../src/plugin/wav_renderer.h"
 #include "../src/plugin/youtube_utils.h"
+#include "../src/plugin/ffmpeg_media_input.h"
 
 #include <shellapi.h>
 #include <chrono>
@@ -103,27 +104,45 @@ bool pe_dll_exports_symbol(const std::wstring& dll_path, const char* symbol_name
 
 void test_affinity_mask_parsing() {
     bool fb = false;
-    CHECK(parse_affinity_mask(nullptr, &fb) == 2u && fb);
-    CHECK(parse_affinity_mask("", &fb) == 2u && fb);
-    CHECK(parse_affinity_mask("   \t\r\n  ", &fb) == 2u && fb);
-    CHECK(parse_affinity_mask("0", &fb) == 2u && fb);
-    CHECK(parse_affinity_mask("0x0", &fb) == 2u && fb);
-    CHECK(parse_affinity_mask("-2", &fb) == 2u && fb);
-    CHECK(parse_affinity_mask("+2", &fb) == 2u && fb);
-    CHECK(parse_affinity_mask("16abc", &fb) == 2u && fb);
-    CHECK(parse_affinity_mask("4294967296", &fb) == 2u && fb);   // 2^32 overflow
-    CHECK(parse_affinity_mask("0x100000000", &fb) == 2u && fb);  // 2^32 hex overflow
+    // Fallback / invalid inputs -> 0u (All CPU Cores) with fb=true
+    CHECK(parse_affinity_mask(nullptr, &fb) == 0u && fb);
+    CHECK(parse_affinity_mask("", &fb) == 0u && fb);
+    CHECK(parse_affinity_mask("   \t\r\n  ", &fb) == 0u && fb);
+    CHECK(parse_affinity_mask("-2", &fb) == 0u && fb);
+    CHECK(parse_affinity_mask("+2", &fb) == 0u && fb);
+    CHECK(parse_affinity_mask("16abc", &fb) == 0u && fb);
+    CHECK(parse_affinity_mask("33", &fb) == 0u && fb);           // >32 decimal core out of range
+    CHECK(parse_affinity_mask("4294967296", &fb) == 0u && fb);   // overflow
+    CHECK(parse_affinity_mask("&h100000000", &fb) == 0u && fb);  // 2^32 hex overflow
+    CHECK(parse_affinity_mask("0x100000000", &fb) == 0u && fb);  // 2^32 hex overflow
+    CHECK(parse_affinity_mask("&h", &fb) == 0u && fb);
 
-    CHECK(parse_affinity_mask("1", &fb) == 1u && !fb);
-    CHECK(parse_affinity_mask("2", &fb) == 2u && !fb);
-    CHECK(parse_affinity_mask("2048", &fb) == 2048u && !fb);
-    CHECK(parse_affinity_mask("  0x800  ", &fb) == 2048u && !fb);
-    CHECK(parse_affinity_mask("0X80000000", &fb) == 2147483648u && !fb);
-    CHECK(parse_affinity_mask("4294967295", &fb) == 0xFFFFFFFFu && !fb);
+    // 0 / &h0 / 0x0 -> All CPU Cores (0u, not fallback)
+    CHECK(parse_affinity_mask("0", &fb) == 0u && !fb);
+    CHECK(parse_affinity_mask("&h0", &fb) == 0u && !fb);
+    CHECK(parse_affinity_mask("0x0", &fb) == 0u && !fb);
+    CHECK(format_affinity_summary("0") == L"All CPU Cores");
 
-    CHECK(format_affinity_arg_for_playsound("2048") == L"0x800");
-    CHECK(format_affinity_arg_for_playsound("invalid") == L"0x2");
-    CHECK(format_affinity_summary("0x800").find(L"#11") != std::wstring::npos);
+    // Plain decimal 1..32 -> 1-based Core #1..#32 (bit N-1)
+    CHECK(parse_affinity_mask("1", &fb) == 0x1u && !fb);
+    CHECK(parse_affinity_mask("2", &fb) == 0x2u && !fb);
+    CHECK(parse_affinity_mask("11", &fb) == 0x400u && !fb);
+    CHECK(parse_affinity_mask("32", &fb) == 0x80000000u && !fb);
+
+    // &h / 0x hex bitmask mode
+    CHECK(parse_affinity_mask("&hB", &fb) == 0xBu && !fb);
+    CHECK(parse_affinity_mask("  &H800  ", &fb) == 0x800u && !fb);
+    CHECK(parse_affinity_mask("  0x800  ", &fb) == 0x800u && !fb);
+    CHECK(parse_affinity_mask("0X80000000", &fb) == 0x80000000u && !fb);
+    CHECK(parse_affinity_mask("&hFFFFFFFF", &fb) == 0xFFFFFFFFu && !fb);
+
+    // Summary & playsound arg checks
+    CHECK(format_affinity_summary("1") == L"Core #1 (0x1)");
+    CHECK(format_affinity_summary("99") == L"All CPU Cores (core not found)");
+    CHECK(format_affinity_summary("abc") == L"All CPU Cores (invalid)");
+    CHECK(format_affinity_arg_for_playsound("1") == L"0x1");
+    CHECK(!format_affinity_arg_for_playsound("0").empty());
+    CHECK(format_affinity_arg_for_playsound("0") != L"0x0");
 }
 
 void test_paths_and_quoting(const std::wstring& repo_root) {
@@ -391,8 +410,8 @@ void test_playsound_runner_lifecycle() {
 }
 
 void test_built_dlls(const std::wstring& repo_root) {
-    const std::wstring dll_x64 = join_path_w(repo_root, L"build\\x64\\foo_fb2k_playsound.dll");
-    const std::wstring dll_x86 = join_path_w(repo_root, L"build\\x86\\foo_fb2k_playsound.dll");
+    const std::wstring dll_x64 = join_path_w(repo_root, L"build\\x64\\foo_yt-dlp.dll");
+    const std::wstring dll_x86 = join_path_w(repo_root, L"build\\x86\\foo_yt-dlp.dll");
 
     CHECK(file_exists_w(dll_x64));
     CHECK(file_exists_w(dll_x86));
@@ -544,6 +563,65 @@ void test_youtube_utils(const std::wstring& tmp_dir) {
     CHECK(std::fabs(loaded_samples[1] - (-0.25f)) < 1e-5f);
 }
 
+void test_ffmpeg_media_input() {
+    CHECK(kDefaultFlyingOverlapMs == 210u);
+
+    // Supported video / broadcast container extensions
+    CHECK(is_ffmpeg_media_extension("ts"));
+    CHECK(is_ffmpeg_media_extension(".TS"));
+    CHECK(is_ffmpeg_media_extension("m2ts"));
+    CHECK(is_ffmpeg_media_extension("mts"));
+    CHECK(is_ffmpeg_media_extension("avi"));
+    CHECK(is_ffmpeg_media_extension("flv"));
+    CHECK(is_ffmpeg_media_extension("mov"));
+    CHECK(is_ffmpeg_media_extension("wmv"));
+    CHECK(is_ffmpeg_media_extension("vob"));
+    CHECK(is_ffmpeg_media_extension("rmvb"));
+
+    // Native foobar2000 formats must NOT be hijacked
+    CHECK(!is_ffmpeg_media_extension("mp3"));
+    CHECK(!is_ffmpeg_media_extension("flac"));
+    CHECK(!is_ffmpeg_media_extension("wav"));
+    CHECK(!is_ffmpeg_media_extension("mp4"));
+    CHECK(!is_ffmpeg_media_extension("m4a"));
+    CHECK(!is_ffmpeg_media_extension("mkv"));
+    CHECK(!is_ffmpeg_media_extension("webm"));
+    CHECK(!is_ffmpeg_media_extension("txt"));
+    CHECK(!is_ffmpeg_media_extension(""));
+    CHECK(!is_ffmpeg_media_extension(nullptr));
+
+    // Parse realistic MPEG-TS probe output
+    const std::string ts_stderr =
+        "Input #0, mpegts, from 'E:\\YK-PC\\Desktop\\Everyday.ts':\n"
+        "  Metadata:\n"
+        "    title           : Everyday Live\n"
+        "    artist          : Sample Band\n"
+        "  Duration: 00:04:12.50, start: 1.400000, bitrate: 8420 kb/s\n"
+        "  Program 1\n"
+        "  Stream #0:0[0x100]: Video: h264 (High), yuv420p, 1920x1080, 29.97 fps\n"
+        "  Stream #0:1[0x101](jpn): Audio: aac (LC) ([15][0][0][0] / 0x000F), 48000 Hz, stereo, fltp, 192 kb/s\n";
+
+    FfmpegMediaProbeInfo info;
+    CHECK(parse_ffmpeg_probe_stderr(ts_stderr, info));
+    CHECK(info.has_audio);
+    CHECK(std::fabs(info.duration_sec - 252.50) < 0.01);
+    CHECK(info.sample_rate == 48000u);
+    CHECK(info.channels == 2u);
+    CHECK(info.bitrate_kbps == 192u);
+    CHECK(info.audio_codec == "aac");
+    CHECK(info.title == "Everyday Live");
+    CHECK(info.artist == "Sample Band");
+
+    // Video-only file must return false
+    const std::string video_only =
+        "Input #0, avi, from 'silent.avi':\n"
+        "  Duration: 00:00:10.00, start: 0.000000, bitrate: 1000 kb/s\n"
+        "  Stream #0:0: Video: mpeg4, yuv420p, 640x480, 30 fps\n";
+    FfmpegMediaProbeInfo no_aud;
+    CHECK(!parse_ffmpeg_probe_stderr(video_only, no_aud));
+    CHECK(!no_aud.has_audio);
+}
+
 } // namespace
 
 int wmain() {
@@ -561,6 +639,7 @@ int wmain() {
     test_ffmpeg_renderer(repo_root, tmp_dir);
     test_playsound_runner_lifecycle();
     test_youtube_utils(tmp_dir);
+    test_ffmpeg_media_input();
     test_built_dlls(repo_root);
 
     // Clean up temporary test files

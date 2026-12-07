@@ -95,11 +95,11 @@ function Build-ArchTarget {
         Write-Host "=== Using cached foobar2000 SDK static libraries ($ArchLabel) ==="
     }
 
-    # 3. Compile resource & plugin C++ sources and link foo_fb2k_playsound.dll
-    Write-Host "=== Building foo_fb2k_playsound.dll ($ArchLabel) ==="
-    $resFile = Join-Path $plugObjDir 'foo_fb2k_playsound.res'
-    $dllFile = Join-Path $plugOutDir 'foo_fb2k_playsound.dll'
-    $pdbFile = Join-Path $plugOutDir 'foo_fb2k_playsound.pdb'
+    # 3. Compile resource & plugin C++ sources and link foo_yt-dlp.dll
+    Write-Host "=== Building foo_yt-dlp.dll ($ArchLabel) ==="
+    $resFile = Join-Path $plugObjDir 'foo_yt-dlp.res'
+    $dllFile = Join-Path $plugOutDir 'foo_yt-dlp.dll'
+    $pdbFile = Join-Path $plugOutDir 'foo_yt-dlp.pdb'
     $sharedLib = Join-Path $PSScriptRoot "sdk\foobar2000\shared\shared-$MsbuildPlat.lib"
 
     $cppFiles = @(
@@ -110,6 +110,7 @@ function Build-ArchTarget {
         'src\plugin\youtube_utils.cpp',
         'src\plugin\youtube_manager.cpp',
         'src\plugin\youtube_input.cpp',
+        'src\plugin\ffmpeg_media_input.cpp',
         'src\plugin\output_snd.cpp',
         'src\plugin\main.cpp'
     )
@@ -161,13 +162,13 @@ function Build-ArchTarget {
 Build-ArchTarget -ArchLabel 'x64' -MsbuildPlat 'x64'   -SdkLibSub 'x64' -VcvarsBat $vcvars64 -ExpectedMachine 0x8664
 Build-ArchTarget -ArchLabel 'x86' -MsbuildPlat 'Win32' -SdkLibSub 'x86' -VcvarsBat $vcvars32 -ExpectedMachine 0x014C
 
-# 4. Package dist/foo_fb2k_playsound.fb2k-component (ZIP archive)
+# 4. Package dist/foo_yt-dlp.fb2k-component (ZIP archive)
 $distDir = Join-Path $PSScriptRoot 'dist'
 if (-not (Test-Path -LiteralPath $distDir)) {
     New-Item -ItemType Directory -Path $distDir | Out-Null
 }
 
-$pkgPath = Join-Path $distDir 'foo_fb2k_playsound.fb2k-component'
+$pkgPath = Join-Path $distDir 'foo_yt-dlp.fb2k-component'
 if (Test-Path -LiteralPath $pkgPath) {
     Remove-Item -LiteralPath $pkgPath -Force
 }
@@ -180,10 +181,10 @@ try {
     $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create, $false)
     try {
         $entries = @(
-            @{ Src = (Join-Path $PSScriptRoot 'build\x86\foo_fb2k_playsound.dll'); Entry = 'foo_fb2k_playsound.dll' },
-            @{ Src = $playsoundExe;                                                Entry = 'playsound.exe' },
-            @{ Src = (Join-Path $PSScriptRoot 'build\x64\foo_fb2k_playsound.dll'); Entry = 'x64/foo_fb2k_playsound.dll' },
-            @{ Src = $playsoundExe;                                                Entry = 'x64/playsound.exe' }
+            @{ Src = (Join-Path $PSScriptRoot 'build\x86\foo_yt-dlp.dll'); Entry = 'foo_yt-dlp.dll' },
+            @{ Src = $playsoundExe;                                        Entry = 'playsound.exe' },
+            @{ Src = (Join-Path $PSScriptRoot 'build\x64\foo_yt-dlp.dll'); Entry = 'x64/foo_yt-dlp.dll' },
+            @{ Src = $playsoundExe;                                        Entry = 'x64/playsound.exe' }
         )
         foreach ($item in $entries) {
             [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(

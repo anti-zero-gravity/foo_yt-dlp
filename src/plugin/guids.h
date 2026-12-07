@@ -99,4 +99,22 @@ inline constexpr GUID guid_contextmenu_toggle_autoplay = {
     0x95b31e46, 0x74ca, 0x4bf3, { 0xa0, 0x5d, 0xe6, 0x38, 0x9c, 0xb4, 0x72, 0x60 }
 };
 
+// Input entry GUID ("FFmpeg Media Audio Decoder (foo_yt-dlp)")
+// {C7D42F58-85DB-4C04-B16E-F7490DC58371}
+inline constexpr GUID guid_input_ffmpeg_media = {
+    0xc7d42f58, 0x85db, 0x4c04, { 0xb1, 0x6e, 0xf7, 0x49, 0x0d, 0xc5, 0x83, 0x71 }
+};
+
+// cfg_var: Browser executable path for "Open URL in Browser" (empty = Windows default browser)
+// {D8E53A69-96EC-4D15-C27F-085A1ED69482}
+inline constexpr GUID guid_cfg_browser_path = {
+    0xd8e53a69, 0x96ec, 0x4d15, { 0xc2, 0x7f, 0x08, 0x5a, 0x1e, 0xd6, 0x94, 0x82 }
+};
+
+// Playlist context menu command GUID ("Open URL in Browser")
+// {E9F64B7A-A7FD-4E26-D380-196B2FE7A593}
+inline constexpr GUID guid_contextmenu_open_url_browser = {
+    0xe9f64b7a, 0xa7fd, 0x4e26, { 0xd3, 0x80, 0x19, 0x6b, 0x2f, 0xe7, 0xa5, 0x93 }
+};
+
 } // namespace fb2k_playsound
