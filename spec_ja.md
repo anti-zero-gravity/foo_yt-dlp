@@ -5,6 +5,8 @@
 ## 1. 背景と設計フィロソフィー
 
 ### 1.1 背景と最終目標
+- 旧 Python 製アプリ（`music_manager_app`：PyQt6 ベース、約 3,560 行）は起動や UI 描画にもっさり感があったため、C++ ネイティブ実装へ移行する。
+- まず習作かつ実用プロダクトとして **foobar2000 (fb2k) コンポーネント（`fb2k-snd` / DLL 名 `foo_fb2k_playsound.dll` / パッケージ名 `foo_fb2k_playsound.fb2k-component`）** を開発する。
 - **対象バージョン・アーキテクチャ**: **foobar2000 v2.0 以上** を対象とし、単一 C++ ソースから **`x64`（64bit 先行検証）および `x86`（32bit）の両対応パッケージ** を生成する（同梱・外部起動する `playsound.exe` は厳守条件通り 32bit バイナリ固定）。
 - **最終目標は不特定多数への一般公開・配布** であり、特定環境へのパス固定を排し、オプション設定とレジストリ自動設定を備えた汎用プラグインとする。
 
@@ -13,6 +15,7 @@
    - カスタム UI パネルの再発明は行わない。プレイリスト・ライブラリ・検索・Waveform Seekbar・EQ 等の DSP はすべて fb2k 標準および既存プラグインをそのまま活かす。
 2. **独立プロセス再生ブリッジ（`playsound.exe`）の仕様維持**
    - 実音出力には fb2k 内蔵の WASAPI / DirectSound 出力を使わず、必ず **24bit PCM WAV（`pcm_s24le`、既定名 `image.wav`）を書き出した上で、独立プロセス `playsound.exe` を起動して鳴らす**。
+   - 初回利用時および WAV 出力ディレクトリ変更時は、Preferences 画面の **`Sync Registry`** ボタンを押して Windows サウンドエイリアス（`Notification.Looping.Call10\.Current`）へ出力 `image.wav` のパスを反映させる。
    - `playsound.exe` が Unicode 版 `PlaySoundW` ではなく **ANSI 専用 API `sndPlaySoundA("Notification.Looping.Call10", SND_ALIAS | SND_SYNC)`** を呼び出している点、およびプロセス／スレッド優先度・ブースト制御の順序と値は既存の動作確認済み実装を維持するため、一切改変・省略しない。
 3. **CPU アイソレーション環境（ATI 等）との共存**
    - 開発者環境では裏で支援アプリ 2 本（スレッド単位で実行 CPU コアを分離する自作アプリ `ATI` 等）が常駐しており、fb2k 本体のスレッドと `playsound.exe` のスレッドは別コアに分離される。
@@ -97,6 +100,9 @@
    - 一時停止（Pause）→ 再開（Unpause）時: 一時停止時点で `playsound.exe` を止め、再開時は停止していた秒数 `t` からのシーク切り出しと同じ手順で再開可能。
 4. **完奏と次曲遷移**
    - `playsound.exe` が最後まで鳴り切って自然終了したことを検知（または無音 `output` の終端到達と同期）し、fb2k 標準の Playback Order に従って次曲（またはリピート）へ進む。
+5. **分割再生時のセグメント切替と `Flying Overlap (ms)`**
+   - 20秒先行分割再生（5.6 参照）の前半→後半切替では、`playsound.exe` 起動時のプロセス生成・WAV 読み込み遅延を見込んで先行起動する **`Flying Overlap (ms)`**（既定 `210` ms、範囲 `0–1000` ms）を使用する。
+   - 繋ぎ目に無音ギャップが出る場合は値を増やし、音が重なる場合は値を減らして調整する。なお、外部プロセスの起動に要する時間は OS スケジューリングや負荷状況に左右され制御不能（アンコントローラブル）であるため、仕組み上、完全なシームレス（サンプル単位のギャップレス）は達成できない。
 
 ---
 
@@ -176,13 +182,20 @@
 - **Phase B（20秒先行分割再生 / 早出し再生）**:
   - 未キャッシュ動画の再生開始時、`yt-dlp -f bestaudio --no-playlist -o -` の標準出力を `ffmpeg -i pipe:0 [-ss <offset>] -t 20.000 -vn -acodec pcm_s24le` へパイプ直結（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` による単一ハンドル継承）し、先頭 **20 秒分** の `image.wav` のみを先行生成して 1 本目 `playsound.exe` で即再生開始する（20 秒未満の短い動画は 1 本目で自然終了）。
   - 20 秒再生中に裏で全量キャッシュ保存（`.webm` 等）と `offset + 20s` 以降の残り区間 WAV 生成を完了させ、**20 秒到達より前に `image.wav` を後半 WAV へ書き換えて待機**する。
-  - 第 1 セグメント終了の **Flying Overlap（既定 `210` ms）手前** 時点では、1 本目の `playsound.exe` を強制終了せず自然終了（exit code 0）に任せたまま、**2 本目の `playsound.exe` を起動して QPC 時計を引き継ぐのみ**とする（`playsound.exe` の強制終了は停止・一時停止・シーク・曲変更・終了時のみ）。
+  - 第 1 セグメント終了の **Flying Overlap（既定 `210` ms、範囲 `0–1000` ms）手前** 時点では、1 本目の `playsound.exe` を強制終了せず自然終了（exit code 0）に任せたまま、**2 本目の `playsound.exe` を起動して QPC 時計を引き継ぐのみ**とする（`playsound.exe` の強制終了は停止・一時停止・シーク・曲変更・終了時のみ）。
+  - 繋ぎ目に無音ギャップが出る場合は `Flying Overlap (ms)` を増やし、音が重なる場合は減らして調整する。なお、外部プロセスの起動時間は OS や負荷状況に左右され制御不能（アンコントローラブル）であるため、完全なシームレスは達成できない。
 
 ---
 
-## 6. コンポーネント名称（`YT-DLP Audio Bridge` / `foo_yt-dlp`）および FFmpeg メディア音声デコーダ（`ffmpeg_media_input`）
-- **コンポーネント名・配布パッケージ**: 画面表示名 **`YT-DLP Audio Bridge`**（Components 一覧・Preferences `Tools > YT-DLP Audio Bridge`・出力デバイス名 `YT-DLP Audio Bridge (playsound.exe)`）、DLL / パッケージ名 **`foo_yt-dlp.dll` / `dist/foo_yt-dlp.fb2k-component`**、プロファイル内データフォルダ **`<profile>\foo_yt-dlp`**（`youtube_cache` / `tools`）へ統一。
-- **FFmpeg メディア音声デコーダ（`ffmpeg_media_input`）**:
-  - foobar2000 標準デコーダが非対応の動画・放送コンテナ拡張子（`.ts`, `.m2ts`, `.mts`, `.mpeg`, `.mpg`, `.vob`, `.flv`, `.avi`, `.wmv`, `.asf`, `.mov`, `.m4v`, `.3gp`, `.ogv`, `.rm`, `.rmvb`, `.mxf`, `.wtv`, `.dvr-ms`, `.nut` 等）を引き受ける単曲 `input` サービス（`mp3`/`flac`/`wav`/`mp4`/`mkv`/`webm` 等の標準形式は横取りしない）。
-  - `open()` / `get_info()` で `ffmpeg.exe -nostdin -hide_banner -i <path>` によるヘッダプローブを行い、曲長・音声コーデック・サンプリングレート・チャンネル数・ビットレート・メタデータを取得（音声ストリーム無しや `ffmpeg.exe` 未導入時は `exception_io_unsupported_format`）。
-  - `decode_run()` / `decode_seek()` で `ffmpeg.exe [-ss <pos>] -i <path> -vn -f f32le pipe:1` から実音声 float32 PCM を供給し、`WAV Render Mode`（`FFmpeg Direct` / `foobar2000 Decoder + Active DSP Chain`）のどちらでもシーク・Waveform Minibar・Spectrum Analyzer・DSP 適用が動作する。
+## 6. コンポーネント名称と動画・メディア音声再生機能
+
+### 6.1 画面表示名とデータフォルダ
+- **コンポーネント名**: `yt-dlp Audio Bridge`（パッケージ名：`foo_yt-dlp.fb2k-component`）
+- **設定画面**: `Preferences > Tools > yt-dlp Audio Bridge`
+- **オプション出力デバイス**: `yt-dlp Audio Bridge (playsound.exe)`
+- **データフォルダ**: `<foobar2000 プロファイル>\foo_yt-dlp\`（`tools` に `yt-dlp.exe` / `ffmpeg.exe`、`youtube_cache` に既定キャッシュを格納）
+
+### 6.2 FFmpeg による動画・各種メディアファイルの音声再生
+- **できること**: 設定画面から `ffmpeg.exe` を導入しておくと、foobar2000 標準では開けない動画・放送ファイル（`.ts`, `.m2ts`, `.mpeg`, `.mpg`, `.vob`, `.flv`, `.avi`, `.wmv`, `.mov`, `.rmvb` 等）の音声トラックをそのままプレイリストへ追加して再生できます。
+- **標準形式への影響なし**: `mp3`, `flac`, `wav`, `mp4`, `mkv`, `webm` などの foobar2000 標準対応形式は従来どおり標準デコーダに任せ、本機能は横取りしません。
+- **シーク・DSP に対応**: 曲長や音声情報を自動で読み取り、通常の foobar2000 出力時はもちろん、**外部プレイヤー（`playsound.exe`）による WAV 再生時においても**、シーク操作や EQ などの DSP プラグインを通常の音楽ファイルと同様に利用できます（`ffmpeg.exe` 未導入時や音声トラックを含まないファイルは対象外となります）。

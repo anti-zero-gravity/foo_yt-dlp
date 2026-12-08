@@ -5,6 +5,8 @@
 ## 1. Background and Design Philosophy
 
 ### 1.1 Background and Goals
+- Migrates the functionality of the legacy Python application (`music_manager_app`, PyQt6-based, ~3,560 lines) to a native C++ implementation to eliminate startup and UI rendering overhead.
+- Developed as a practical **foobar2000 (fb2k) component** (initially prototyped as `fb2k-snd` / `foo_fb2k_playsound.dll`, finalized in Section 6 as **`YT-DLP Audio Bridge`** / **`foo_yt-dlp.dll`** / **`foo_yt-dlp.fb2k-component`**).
 - **Target Version & Architecture**: Targets **foobar2000 v2.0+**, producing a dual-architecture **`x64` and `x86`** component package from a single C++ codebase (the bundled external `playsound.exe` remains a 32-bit binary as specified).
 - **General Distribution**: Eliminates hardcoded local paths and exposes configurable Preferences along with automatic Windows Sound Alias registry synchronization.
 
@@ -13,6 +15,7 @@
    - Avoid reinventing custom UI panels. Playlists, Media Library, search, Waveform Seekbar, EQ, and other DSP components are used directly via standard fb2k APIs.
 2. **Maintain Isolated Process Playback Bridge (`playsound.exe`) Specification**
    - When using the optional `playsound.exe` output device, instead of opening WASAPI / DirectSound directly inside fb2k, the component writes a **24-bit PCM WAV (`pcm_s24le`, default `image.wav`) and launches the isolated `playsound.exe` process**.
+   - On initial setup or whenever changing the WAV Output Directory, click **`Sync Registry`** in Preferences to write the output `image.wav` path to the Windows Sound Alias (`Notification.Looping.Call10\.Current`).
    - The use of the **ANSI API `sndPlaySoundA("Notification.Looping.Call10", SND_ALIAS | SND_SYNC)`** (rather than Unicode `PlaySoundW`) and the exact order/values of process/thread priority and boost API calls are preserved verbatim to maintain compatibility with the verified standalone implementation.
 3. **Coexistence with CPU Isolation Environments (e.g., ATI)**
    - In setups running thread/process CPU affinity tools (such as `ATI`), fb2k threads and `playsound.exe` threads can be assigned to separate CPU cores.
@@ -95,6 +98,9 @@ Integrates at the bottom of the standard fb2k playback pipeline (custom `output`
    - Pause → Unpause: Stops `playsound.exe` on pause; resumes via the same offset-trimmed render flow from timestamp `t`.
 4. **End of Track & Advancement**
    - Detects natural process exit of `playsound.exe` (synchronized with silent `output` end-of-stream) and advances according to fb2k's Playback Order.
+5. **Split-Playback Segment Handover & `Flying Overlap (ms)`**
+   - When transitioning from the first 20-second segment to the remainder (see Section 5.6), **`Flying Overlap (ms)`** (default `210` ms, range `0–1000` ms) launches the next `playsound.exe` ahead of time to absorb process-creation and WAV-loading latency.
+   - Increase the value if you hear a silent gap at the transition, or decrease it if audio overlaps. Because external process startup time depends on OS scheduling and system load and cannot be strictly controlled, perfectly seamless (sample-accurate gapless) transitions cannot be achieved by design.
 
 ---
 
@@ -168,13 +174,20 @@ Directly manages `yt-dlp.exe` (nightly) inside the component without depending o
 - **Phase B (20-Second Head-Start Split Playback)**:
   - On starting playback of an uncached video, pipes `yt-dlp -f bestaudio --no-playlist -o -` stdout directly into `ffmpeg -i pipe:0 [-ss <offset>] -t 20.000 -vn -acodec pcm_s24le` (single-handle inheritance via `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) to render only the first **20 seconds** of `image.wav` and launch the first `playsound.exe` immediately (videos under 20s finish naturally on the first segment).
   - While the first 20 seconds play, completes full caching (`.webm`, etc.) and renders the remainder (`offset + 20s` onward) in the background, replacing `image.wav` before the 20-second mark.
-  - At **Flying Overlap (default `210` ms)** before segment 1 ends, launches the second `playsound.exe` and hands off the QPC clock while letting the first `playsound.exe` exit naturally (`exit code 0`). Forced termination occurs only on Stop, Pause, Seek, Track Change, or Shutdown.
+  - At **Flying Overlap (default `210` ms, range `0–1000` ms)** before segment 1 ends, launches the second `playsound.exe` and hands off the QPC clock while letting the first `playsound.exe` exit naturally (`exit code 0`). Forced termination occurs only on Stop, Pause, Seek, Track Change, or Shutdown.
+  - Increase `Flying Overlap (ms)` if you notice a gap at the handover, or decrease it if the audio overlaps. Because external process startup latency varies with OS scheduling and load and is uncontrollable, perfectly seamless playback cannot be achieved.
 
 ---
 
-## 6. Component Branding (`YT-DLP Audio Bridge` / `foo_yt-dlp`) & FFmpeg Media Audio Decoder (`ffmpeg_media_input`)
-- **Component Name & Package**: Display name **`YT-DLP Audio Bridge`** (Components list, Preferences `Tools > YT-DLP Audio Bridge`, output device `YT-DLP Audio Bridge (playsound.exe)`), DLL / package **`foo_yt-dlp.dll` / `dist/foo_yt-dlp.fb2k-component`**, and profile data folder **`<profile>\foo_yt-dlp`** (`youtube_cache` / `tools`).
-- **FFmpeg Media Audio Decoder (`ffmpeg_media_input`)**:
-  - Single-track `input` service handling video and broadcast container extensions not natively opened by foobar2000 (`.ts`, `.m2ts`, `.mts`, `.mpeg`, `.mpg`, `.vob`, `.flv`, `.avi`, `.wmv`, `.asf`, `.mov`, `.m4v`, `.3gp`, `.ogv`, `.rm`, `.rmvb`, `.mxf`, `.wtv`, `.dvr-ms`, `.nut`, etc.), without hijacking native audio/container formats (`mp3`, `flac`, `wav`, `mp4`, `mkv`, `webm`, etc.).
-  - `open()` / `get_info()` probes headers via `ffmpeg.exe -nostdin -hide_banner -i <path>` to extract duration, audio codec, sample rate, channel count, bitrate, and metadata (throws `exception_io_unsupported_format` if no audio stream exists or `ffmpeg.exe` is unavailable).
-  - `decode_run()` / `decode_seek()` streams decoded float32 PCM from `ffmpeg.exe [-ss <pos>] -i <path> -vn -f f32le pipe:1`, enabling seeking, Waveform Minibar, Spectrum Analyzer, and active DSP processing under both `WAV Render Mode` options (`FFmpeg Direct` and `foobar2000 Decoder + Active DSP Chain`).
+## 6. Component Branding & Video/Media Audio Playback
+
+### 6.1 Display Names & Data Folder
+- **Component Name**: `yt-dlp Audio Bridge` (package: `foo_yt-dlp.fb2k-component`)
+- **Preferences Page**: `Preferences > Tools > yt-dlp Audio Bridge`
+- **Optional Output Device**: `yt-dlp Audio Bridge (playsound.exe)`
+- **Data Folder**: `<foobar2000 profile>\foo_yt-dlp\` (`tools` for `yt-dlp.exe` / `ffmpeg.exe`, `youtube_cache` for the default cache)
+
+### 6.2 Video & Media Audio Playback via FFmpeg
+- **What It Does**: Once `ffmpeg.exe` is installed from Preferences, you can add video and broadcast container files that foobar2000 does not natively open (`.ts`, `.m2ts`, `.mpeg`, `.mpg`, `.vob`, `.flv`, `.avi`, `.wmv`, `.mov`, `.rmvb`, etc.) directly to playlists and play their audio tracks.
+- **No Interference with Native Formats**: Standard foobar2000 formats (`mp3`, `flac`, `wav`, `mp4`, `mkv`, `webm`, etc.) continue to be handled by foobar2000's built-in decoders.
+- **Seek & DSP Support**: Automatically reads track duration and audio format info so seeking and active DSP plugins (such as EQ) work just like standard audio files—both with standard foobar2000 output and **when playing WAVs via the external `playsound.exe` player** (files without an audio stream, or when `ffmpeg.exe` is not installed, are skipped).
