@@ -29,7 +29,9 @@
 
 ## 2. YouTube Integration & Local Cache Playback
 
-Directly manages `yt-dlp.exe` (nightly) inside `foo_yt-dlp.dll` without depending on `foo_youtube` or other external YouTube plugins, providing local cache playback, fast head-start playback, and live progress reporting (cached files are not deleted automatically and should be removed by the user as needed).
+> **Note**: Do not run alongside `foo_youtube` or other YouTube components, as YouTube URL handling will conflict.
+
+`foo_yt-dlp.dll` passes the URL to `yt-dlp.exe` (nightly) and registers the cached audio (`bestaudio`, such as WebM) in the playlist. Because these cached files are not deleted automatically, please manage and remove them yourself as needed.
 
 ### 2.1 Automatic `yt-dlp.exe` (nightly) Management
 - Uses `<foobar2000 profile>\foo_yt-dlp\tools\yt-dlp.exe` (no manual path configuration required).
@@ -45,11 +47,10 @@ Directly manages `yt-dlp.exe` (nightly) inside `foo_yt-dlp.dll` without dependin
 5. **`ffmpeg.exe` Auto-Install**: Triggered via `Auto / Install` in Preferences or the missing-binary prompt. Shows a confirmation dialog centered on the parent window (displaying target folder and ~200 MB+ size), then extracts **only `tools\ffmpeg.exe`** from the official essentials ZIP.
 
 ### 2.3 Adding URLs, Playback & Progress Status
-- **Conflicting Component**: Do not run alongside `foo_youtube` (both components handle YouTube URLs and will conflict).
 - **3 Ways to Add URLs**:
   1. Drag & Drop a URL from your browser into a playlist
   2. `File > Add location...` (`Ctrl+U`)
-  3. `File > Add YouTube URL from Clipboard` or right-click `Add YouTube URL from Clipboard` (can be bound to `Ctrl+V` in `Preferences > Keyboard Shortcuts`)
+  3. `File > Add YouTube URL from Clipboard` (Recommended) or right-click `Add YouTube URL from Clipboard` (can be bound to `Ctrl+V` in `Preferences > Keyboard Shortcuts`)
   - When a track is selected in the playlist, new URLs are inserted **immediately before the selected track** (at the top if the first track is selected), or at the end if nothing is selected.
 - **Single Videos vs. Playlists**:
   - Video page URLs (containing `watch?v=...`) add **only that single track**, even if the URL also includes a playlist parameter.

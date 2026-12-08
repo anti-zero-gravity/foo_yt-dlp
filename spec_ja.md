@@ -29,7 +29,9 @@
 
 ## 2. YouTube 連携・ローカルキャッシュ再生仕様
 
-`foo_youtube` 等の外部コンポーネントに依存せず、`foo_yt-dlp.dll` 自体が `yt-dlp.exe`（nightly）を直接制御して YouTube 音声のローカルキャッシュ再生・早出し再生・進捗表示を行う（キャッシュファイルは自動削除されないため、ユーザー管理のもと随時削除する）。
+> **ご注意**: `foo_youtube` 等の YouTube 連携コンポーネントとは URL 処理が競合するため、併用しないでください。
+
+`foo_yt-dlp.dll` は `yt-dlp.exe`（nightly）へ URL を渡し、`bestaudio` オプションで取得した音声キャッシュ（WebM 等）をプレイリストへ登録します。このキャッシュファイルは自動削除されないため、ユーザー管理のもと随時削除してください。
 
 ### 2.1 `yt-dlp.exe`（nightly）自動管理
 - データフォルダ（`<foobar2000 プロファイル>\foo_yt-dlp\tools\yt-dlp.exe`）の `yt-dlp.exe` を使用する（手動パス設定は不要）。
@@ -45,11 +47,10 @@
 5. **`ffmpeg.exe` 自動導入**: Preferences の `Auto / Install` ボタンまたは未検出時ダイアログで、親ウィンドウ中央へ確認ダイアログ（導入先ディレクトリおよび約 200MB+ 容量を明示）を表示し、承認時のみ公式 essentials ZIP から **`tools\ffmpeg.exe` のみ**を抽出配置する。
 
 ### 2.3 URL の追加方法と再生・進捗の見方
-- **併用不可のコンポーネント**: `foo_youtube` とは YouTube URL の処理が競合するため、併用しないでください。
 - **URL の追加方法（3 通り）**:
   1. ブラウザからプレイリストへ URL をドラッグ＆ドロップ
   2. `File > Add location...`（`Ctrl+U`）
-  3. `File > Add YouTube URL from Clipboard` またはプレイリスト右クリックの `Add YouTube URL from Clipboard`（`Preferences > Keyboard Shortcuts` で `Ctrl+V` 等へ割り当て可能）
+  3. `File > Add YouTube URL from Clipboard`（推奨） またはプレイリスト右クリックの `Add YouTube URL from Clipboard`（`Preferences > Keyboard Shortcuts` で `Ctrl+V` 等へ割り当て可能）
   - プレイリスト上で曲を選択している場合は**選択中の曲の直前**（一番上の曲を選択中なら先頭）へ挿入され、未選択の場合は末尾へ追加されます。
 - **単体動画とプレイリストの扱い**:
   - 動画ページの URL（`watch?v=...` を含む URL）は、URL にプレイリスト情報が付いていても**その 1 曲のみ**を追加します。
