@@ -17,7 +17,7 @@
 ### 1.2 独立プロセス再生（`playsound.exe`）と CPU コア分離
 - オプションの `playsound.exe` 出力デバイスを使用する場合、fb2k 内蔵の WASAPI / DirectSound 出力を使わず、**24bit PCM WAV（`pcm_s24le`、`image.wav`）を書き出した上で、UI（ウィンドウ）を持たない独立プロセス `playsound.exe` 経由で Windows 3.1 時代から続くレガシー WinMM API（`sndPlaySoundA`）を呼び出して再生する**。
 - プラグインから直接 `sndPlaySoundA` を叩かず独立プロセスへ分離している理由は、Process Lasso などのアフィニティ管理ツールを用いて fb2k 本体と再生プロセスそのものである `playsound.exe` を別々の CPU コアへ分離できるようにするためであり、これに合わせて Preferences に `CPU Core` 設定を設けている。
-- これにより、fb2k 本体が重い VST 処理や UI 処理などを行っていても、CPU 負荷の影響が再生スレッドに掛からないようにする設計となっている。
+- これにより、Chromium が音声出力（`AudioService`）を専用の子プロセスへ隔離するのと同様のプロセス分離構成を実現しつつ、Windows の Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）連携により foobar2000 終了時には `playsound.exe` も確実に終了する設計となっている。
 - さらに高度な構成として、スレッド単位で CPU コアを分離する支援ツール（[AudioThreadIsolator](https://github.com/anti-zero-gravity/AudioThreadIsolator)）も併用可能であり、併用時は fb2k 本体へオーディオ再生用ではない CPU コア番号を指定する。
 - 初回利用時および WAV 出力ディレクトリ変更時は、Preferences 画面の **`Sync Registry`** ボタンを押して Windows サウンドエイリアス（`Notification.Looping.Call10\.Current`）へ出力 `image.wav` のパスを反映させる。
 

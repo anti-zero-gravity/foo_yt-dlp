@@ -17,7 +17,7 @@
 ### 1.2 Isolated Playback (`playsound.exe`) & CPU Core Isolation
 - When using the optional `playsound.exe` output device, instead of opening WASAPI / DirectSound inside fb2k, the component writes a **24-bit PCM WAV (`pcm_s24le`, `image.wav`) and triggers the legacy WinMM API (`sndPlaySoundA`) dating back to Windows 3.1 via the windowless isolated process `playsound.exe`**.
 - Rather than calling `sndPlaySoundA` directly from inside the plugin, isolating playback into a separate executable allows affinity management tools such as Process Lasso to place foobar2000 and the playback process (`playsound.exe`) on separate CPU cores—which is why Preferences provides the `CPU Core` setting.
-- This design prevents heavy VST processing or UI workloads inside foobar2000 from impacting the playback thread.
+- This achieves a process-isolated architecture similar to how Chromium isolates its `AudioService` into a dedicated child process, while Windows Job Object integration (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) ensures `playsound.exe` always exits together with foobar2000.
 - For more granular setups, thread-level CPU isolation tools such as [AudioThreadIsolator](https://github.com/anti-zero-gravity/AudioThreadIsolator) can also be used alongside it; when doing so, assign foobar2000 itself to a CPU core other than the one dedicated to audio playback.
 - On initial setup or whenever changing the WAV Output Directory, click **`Sync Registry`** in Preferences to write the output `image.wav` path to the Windows Sound Alias (`Notification.Looping.Call10\.Current`).
 
