@@ -1,10 +1,17 @@
-# Intermediate build objects, static libs, PDBs, and helper batch files
-/build/*
-!/build/playsound.exe
+# Intermediate build objects, binaries, and release packages
+/build/
 /dist/
 
 # Extracted third-party foobar2000 SDK & WTL headers
 /sdk/
+
+# Local tests and internal development notes
+/tests/
+/run_tests.ps1
+/core.txt
+/arc.md
+/plan.md
+/spec.md
 
 # OS / Editor temporary files
 *.tmp
