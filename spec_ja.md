@@ -14,16 +14,12 @@
   - `youtube_cache\`（ローカルキャッシュの既定フォルダ）
 - **汎用設計**: 特定環境へのパス固定を排し、Preferences 設定と Windows サウンドエイリアス自動設定（`Sync Registry`）を備える。
 
-### 1.2 基本原則
-1. **UI は fb2k 標準および既存プラグイン資産をそのまま使う**
-   - カスタム UI パネルの再発明は行わず、プレイリスト・ライブラリ・検索・シークバー・EQ 等の DSP はすべて fb2k 標準および既存プラグインをそのまま活かす。
-2. **独立プロセス再生ブリッジ（`playsound.exe`）**
-   - オプションの `playsound.exe` 出力デバイスを使用する場合、fb2k 内蔵の WASAPI / DirectSound 出力を使わず、**24bit PCM WAV（`pcm_s24le`、`image.wav`）を書き出した上で、UI（ウィンドウ）を持たない独立プロセス `playsound.exe` を起動し、Windows 3.1 時代から続くレガシー WinMM API（`sndPlaySoundA`）で再生する**。
-   - 初回利用時および WAV 出力ディレクトリ変更時は、Preferences 画面の **`Sync Registry`** ボタンを押して Windows サウンドエイリアス（`Notification.Looping.Call10\.Current`）へ出力 `image.wav` のパスを反映させる。
-3. **CPU コア分離ツールとの連携**
-   - Process Lasso などのアフィニティ管理ツールを用いて、fb2k 本体と再生プロセスそのものである `playsound.exe` を別々の CPU コアへ分離する前提で、Preferences に `CPU Core` 設定を設けている。
-   - これにより、fb2k 本体が重い VST 処理や UI 処理などを行っていても、CPU 負荷の影響が再生スレッドに掛からないようにする設計となっている。
-   - さらに高度な構成として、スレッド単位で CPU コアを分離する支援ツール（[AudioThreadIsolator](https://github.com/anti-zero-gravity/AudioThreadIsolator)）も併用可能であり、併用時は fb2k 本体へオーディオ再生用ではない CPU コア番号を指定する。
+### 1.2 独立プロセス再生（`playsound.exe`）と CPU コア分離
+- オプションの `playsound.exe` 出力デバイスを使用する場合、fb2k 内蔵の WASAPI / DirectSound 出力を使わず、**24bit PCM WAV（`pcm_s24le`、`image.wav`）を書き出した上で、UI（ウィンドウ）を持たない独立プロセス `playsound.exe` 経由で Windows 3.1 時代から続くレガシー WinMM API（`sndPlaySoundA`）を呼び出して再生する**。
+- プラグインから直接 `sndPlaySoundA` を叩かず独立プロセスへ分離している理由は、Process Lasso などのアフィニティ管理ツールを用いて fb2k 本体と再生プロセスそのものである `playsound.exe` を別々の CPU コアへ分離できるようにするためであり、これに合わせて Preferences に `CPU Core` 設定を設けている。
+- これにより、fb2k 本体が重い VST 処理や UI 処理などを行っていても、CPU 負荷の影響が再生スレッドに掛からないようにする設計となっている。
+- さらに高度な構成として、スレッド単位で CPU コアを分離する支援ツール（[AudioThreadIsolator](https://github.com/anti-zero-gravity/AudioThreadIsolator)）も併用可能であり、併用時は fb2k 本体へオーディオ再生用ではない CPU コア番号を指定する。
+- 初回利用時および WAV 出力ディレクトリ変更時は、Preferences 画面の **`Sync Registry`** ボタンを押して Windows サウンドエイリアス（`Notification.Looping.Call10\.Current`）へ出力 `image.wav` のパスを反映させる。
 
 ---
 
@@ -108,8 +104,8 @@
    - fb2k のデコード＋アクティブ DSP チェーンを通過した PCM ストリームを先行レンダリングして `pcm_s24le` の `image.wav` を書き出し、`playsound.exe` に渡す。
 
 ### 4.3 再生・停止・シーク・時計同期の動作遷移
-1. **トラック再生開始**: 実行中の `playsound.exe` を停止し、新トラックの `image.wav` を生成後、非表示プロセスとして `playsound.exe <mask>` を起動する（終了待機は `WaitForSingleObject` で CPU 負荷 0%）。カスタム `output` はオーディオデバイスを開かず無音で再生時計を進め、UI カーソルと同期させる。
-2. **シーク操作**: 目標秒数 `t` を受信したら実行中の `playsound.exe` を即停止し、`t`（CUE 等のオフセットがある場合は `start + t`）から終端までの残り区間のみを `image.wav` として再生成して再起動する。
+1. **トラック再生開始**: 実行中の `playsound.exe` を停止し、新トラックの `image.wav` を生成後、CPU コア設定を渡して `playsound.exe` 経由で OS のサウンド再生 API（`sndPlaySoundA`）を呼び出す（終了待機は `WaitForSingleObject` で CPU 負荷 0%）。カスタム `output` はオーディオデバイスを開かず無音で再生時計を進め、UI カーソルと同期させる。
+2. **シーク操作**: 目標秒数 `t` を受信したら実行中の `playsound.exe` を即停止し、`t`（CUE 等のオフセットがある場合は `start + t`）から終端までの残り区間のみを `image.wav` として再生成して再度呼び出す。
 3. **停止 / 一時停止**: 停止時は `playsound.exe` を終了する。一時停止時はプロセスを止め、再開時は停止位置 `t` からのシーク切り出しと同じ手順で再開する。
 4. **完奏と次曲遷移**: `playsound.exe` の自然終了を検知して fb2k 標準の Playback Order に従い次曲（またはリピート）へ進む。
 

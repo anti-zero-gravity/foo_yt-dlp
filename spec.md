@@ -14,16 +14,12 @@
   - `youtube_cache\` (default local cache directory)
 - **Portable Configuration**: No hardcoded paths; all paths are configurable in Preferences with one-click Windows Sound Alias registry sync (`Sync Registry`).
 
-### 1.2 Core Design Principles
-1. **Reuse Standard fb2k UI and Existing Components**
-   - Uses standard fb2k playlists, Media Library, search, seekbars, and DSP plugins (such as EQ) without reinventing custom UI panels.
-2. **Isolated Process Playback Bridge (`playsound.exe`)**
-   - When using the optional `playsound.exe` output device, instead of opening WASAPI / DirectSound inside fb2k, the component writes a **24-bit PCM WAV (`pcm_s24le`, `image.wav`) and launches the windowless/headless isolated process `playsound.exe`**, which plays the audio via the legacy WinMM API (`sndPlaySoundA`) dating back to Windows 3.1.
-   - On initial setup or whenever changing the WAV Output Directory, click **`Sync Registry`** in Preferences to write the output `image.wav` path to the Windows Sound Alias (`Notification.Looping.Call10\.Current`).
-3. **Integration with CPU Core Isolation Tools**
-   - The `CPU Core` setting in Preferences is designed for setups using affinity management tools such as Process Lasso to isolate the foobar2000 process from the playback process (`playsound.exe`) onto separate CPU cores.
-   - This prevents heavy VST processing or UI workloads inside foobar2000 from impacting the playback thread.
-   - For more granular setups, thread-level CPU isolation tools such as [AudioThreadIsolator](https://github.com/anti-zero-gravity/AudioThreadIsolator) can also be used alongside it; when doing so, assign foobar2000 itself to a CPU core other than the one dedicated to audio playback.
+### 1.2 Isolated Playback (`playsound.exe`) & CPU Core Isolation
+- When using the optional `playsound.exe` output device, instead of opening WASAPI / DirectSound inside fb2k, the component writes a **24-bit PCM WAV (`pcm_s24le`, `image.wav`) and triggers the legacy WinMM API (`sndPlaySoundA`) dating back to Windows 3.1 via the windowless isolated process `playsound.exe`**.
+- Rather than calling `sndPlaySoundA` directly from inside the plugin, isolating playback into a separate executable allows affinity management tools such as Process Lasso to place foobar2000 and the playback process (`playsound.exe`) on separate CPU cores—which is why Preferences provides the `CPU Core` setting.
+- This design prevents heavy VST processing or UI workloads inside foobar2000 from impacting the playback thread.
+- For more granular setups, thread-level CPU isolation tools such as [AudioThreadIsolator](https://github.com/anti-zero-gravity/AudioThreadIsolator) can also be used alongside it; when doing so, assign foobar2000 itself to a CPU core other than the one dedicated to audio playback.
+- On initial setup or whenever changing the WAV Output Directory, click **`Sync Registry`** in Preferences to write the output `image.wav` path to the Windows Sound Alias (`Notification.Looping.Call10\.Current`).
 
 ---
 
@@ -108,8 +104,8 @@
    - Pre-renders PCM output from fb2k's decoder and active DSP chain to `pcm_s24le` `image.wav` before launching `playsound.exe`.
 
 ### 4.3 Playback, Stop, Seek & Clock Synchronization State Machine
-1. **Track Start**: Stops any running `playsound.exe`, renders the new track's `image.wav`, and launches `playsound.exe <mask>` hidden while a watcher thread waits via `WaitForSingleObject` (0% idle CPU). The custom `output` advances the silent playback clock without opening an audio device to keep UI cursors synchronized.
-2. **Seek**: Stops the running `playsound.exe` immediately on receiving target time `t`, re-renders `image.wav` from `t` (or `start + t` for CUE/chapter offsets) through track end, and restarts `playsound.exe <mask>`.
+1. **Track Start**: Stops any running `playsound.exe`, renders the new track's `image.wav`, and triggers the OS sound playback API (`sndPlaySoundA`) via `playsound.exe` with the configured CPU core mask (waiting for completion via `WaitForSingleObject` at 0% idle CPU). The custom `output` advances the silent playback clock without opening an audio device to keep UI cursors synchronized.
+2. **Seek**: Stops the running `playsound.exe` immediately on receiving target time `t`, re-renders `image.wav` from `t` (or `start + t` for CUE/chapter offsets) through track end, and triggers playback again.
 3. **Stop / Pause**: Stop terminates `playsound.exe`. Pause stops `playsound.exe` and unpause resumes via the same offset-trimmed render flow from timestamp `t`.
 4. **End of Track & Advancement**: Detects natural process exit of `playsound.exe` and advances according to fb2k's Playback Order.
 
