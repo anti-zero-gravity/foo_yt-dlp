@@ -5,8 +5,6 @@
 ## 1. Background and Design Philosophy
 
 ### 1.1 Background and Goals
-- Migrates the functionality of the legacy Python application (`music_manager_app`, PyQt6-based, ~3,560 lines) to a native C++ implementation to eliminate startup and UI rendering overhead.
-- Developed as a practical **foobar2000 (fb2k) component** (initially prototyped as `fb2k-snd` / `foo_fb2k_playsound.dll`, finalized in Section 6 as **`YT-DLP Audio Bridge`** / **`foo_yt-dlp.dll`** / **`foo_yt-dlp.fb2k-component`**).
 - **Target Version & Architecture**: Targets **foobar2000 v2.0+**, producing a dual-architecture **`x64` and `x86`** component package from a single C++ codebase (the bundled external `playsound.exe` remains a 32-bit binary as specified).
 - **General Distribution**: Eliminates hardcoded local paths and exposes configurable Preferences along with automatic Windows Sound Alias registry synchronization.
 

@@ -4,19 +4,19 @@
 
 int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR lpCmdLine, _In_ int)
 {
-    HANDLE hProcess = GetCurrentProcess(); // 現在のプロセスのハンドルを取得
-    DWORD_PTR m = strtoul(lpCmdLine, 0, 0); SetProcessAffinityMask(hProcess, m ? m : 2); // 引数マスク適用(未指定時はCPU#1=2)
-    SetProcessPriorityBoost(hProcess, TRUE); // プロセスの優先度ブーストを無効化
+    HANDLE hProcess = GetCurrentProcess(); // Get handle to the current process
+    DWORD_PTR m = strtoul(lpCmdLine, 0, 0); SetProcessAffinityMask(hProcess, m ? m : 2); // Apply affinity mask argument (fallback to CPU#1 = 2 when omitted/0)
+    SetProcessPriorityBoost(hProcess, TRUE); // Disable process priority boost
 
-    HANDLE hThread = GetCurrentThread();   // 現在のスレッドのハンドルを取得
-    SetThreadPriority(hThread, THREAD_PRIORITY_IDLE);       // スレッドのCPU優先度を「アイドル」（最低）に設定
+    HANDLE hThread = GetCurrentThread();   // Get handle to the current thread
+    SetThreadPriority(hThread, THREAD_PRIORITY_IDLE);       // Set thread CPU priority to idle (lowest)
 
-    SetThreadPriorityBoost(hThread, TRUE);                  // スレッドの優先度ブーストを有効化
+    SetThreadPriorityBoost(hThread, TRUE);                  // Disable thread priority boost
 
-    SetPriorityClass(hProcess, PROCESS_MODE_BACKGROUND_BEGIN); // プロセスのI/O優先度を「バックグラウンド」（最低）に設定
-    SetThreadPriority(hThread, THREAD_MODE_BACKGROUND_BEGIN);  // スレッドのI/O優先度を「バックグラウンド」（最低）に設定
+    SetPriorityClass(hProcess, PROCESS_MODE_BACKGROUND_BEGIN); // Set process I/O priority to background (lowest)
+    SetThreadPriority(hThread, THREAD_MODE_BACKGROUND_BEGIN);  // Set thread I/O priority to background (lowest)
 
-    sndPlaySoundA("Notification.Looping.Call10", SND_ALIAS | SND_SYNC); // サウンドを再生
+    sndPlaySoundA("Notification.Looping.Call10", SND_ALIAS | SND_SYNC); // Play sound synchronously
 
-    return 0; // プログラムを終了
+    return 0; // Exit process
 }
