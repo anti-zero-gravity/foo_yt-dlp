@@ -110,7 +110,7 @@ Integrates at the bottom of the standard fb2k playback pipeline (custom `output`
 
 ## 5. Direct YouTube Integration & 20-Second Head-Start Split Playback (Phase A / Phase B)
 
-Directly manages `yt-dlp.exe` (nightly) inside the component without depending on `foo_youtube` or other external YouTube plugins, providing local caching, fast head-start playback, and live progress reporting.
+Directly manages `yt-dlp.exe` (nightly) inside the component without depending on `foo_youtube` or other external YouTube plugins, providing local cache playback, fast head-start playback, and live progress reporting (cached files are not deleted automatically and should be removed by the user as needed).
 
 ### 5.1 Naming & Profile Data Layout (Legacy Baseline; Updated in Section 6)
 - Initial prototype used `fb2k-playsound`; finalized in Section 6 as **`YT-DLP Audio Bridge`** / **`<profile>\foo_yt-dlp\`** containing:
@@ -122,15 +122,14 @@ Directly manages `yt-dlp.exe` (nightly) inside the component without depending o
 - On foobar2000 startup, runs **`yt-dlp.exe -U --update-to nightly`** silently in the background (`CREATE_NO_WINDOW`) to stay up to date.
 
 ### 5.3 Preferences & Context Menu Options
-1. **YouTube Cache Directory (`WebM Cache`)**: Directory for cached audio files (defaults to `<profile>\foo_yt-dlp\youtube_cache` when blank; customizable).
+1. **YouTube Cache Directory (`WebM Cache`)**: Directory for local cache files (defaults to `<profile>\foo_yt-dlp\youtube_cache` when blank; customizable).
 2. **Flying Overlap (ms)**: Pre-launch overlap before switching from the 20-second head-start segment to the remaining segment (default **`210` ms**, range `0–1000` ms).
 3. **Auto-play on Add** (checkbox toggle, default **ON**): Available in `File` menu and playlist context submenu `yt-dlp ▶`. Automatically starts playback immediately when a URL is added.
-4. **Save to Above Track's Folder** (checkbox toggle, default **OFF**): Available in `File` menu and `yt-dlp ▶`. When enabled, if the track immediately above the insertion position (`insert_pos - 1`) is a local file, stores the cached audio in that folder (checks both that folder and the default `WebM Cache` to avoid duplicates). Safely falls back to `WebM Cache` at `index 0` or when no local parent folder exists.
-5. **Open URL in Browser**: First item in the `yt-dlp ▶` context submenu (root context menu stays compact at 2 rows: `Add YouTube URL from Clipboard` and `yt-dlp ▶`). Resolves the selected track's URL (path → embedded tags `PURL`/`COMMENT`/`WWW`/`URL`/`WEBPAGE` → cache filename `[video_id]`) and opens it in the configured `Browser` executable (or Windows default browser if blank). Disabled when no URL is found.
-6. **Remove & Delete Local Files (Multi-Select, under separator in `yt-dlp ▶`)**:
-   - **`Remove & Send to Recycle Bin`**: Removes selected tracks from the playlist and moves local files to the Windows Recycle Bin (stops playback first if any selected track is playing).
-   - **`Remove & Delete Permanently`**: Permanently deletes local files and removes playlist entries after confirmation (stops playback first if playing).
-7. **`ffmpeg.exe` Auto-Install**: Triggered via `Auto / Install` in Preferences or the missing-binary prompt. Displays a concise English confirmation dialog centered on the parent window (showing target folder and ~200 MB+ size), then extracts **only `tools\ffmpeg.exe`** from the official essentials ZIP.
+4. **Open URL in Browser**: First item in the `yt-dlp ▶` context submenu (root context menu stays compact at 2 rows: `Add YouTube URL from Clipboard` and `yt-dlp ▶`). Opens the selected track's source URL in the configured `Browser` executable (or Windows default browser if blank). Disabled when no URL is found.
+5. **Remove & Delete Cache Files (Multi-Select, under separator in `yt-dlp ▶`)**:
+   - **`Remove & Send to Recycle Bin`**: Removes selected tracks from the playlist and moves cache files to the Windows Recycle Bin (stops playback first if any selected track is playing).
+   - **`Remove & Delete Permanently`**: Permanently deletes cache files and removes playlist entries after confirmation (stops playback first if playing).
+6. **`ffmpeg.exe` Auto-Install**: Triggered via `Auto / Install` in Preferences or the missing-binary prompt. Displays a concise English confirmation dialog centered on the parent window (showing target folder and ~200 MB+ size), then extracts **only `tools\ffmpeg.exe`** from the official essentials ZIP.
 
 ### 5.4 URL Entry Paths, 0ms Feedback, Progress States & Playback-Priority Crawler
 - **Conflicting Component**: Do not run alongside `foo_youtube` (both components handle YouTube URLs).
@@ -159,24 +158,12 @@ Directly manages `yt-dlp.exe` (nightly) inside the component without depending o
 - **Cache Hit**:
   - If a completed file matching `[<video_id>]` (or legacy `<video_id>[`) already exists in the target directory, loads and plays the local `file://...` directly without re-downloading.
 
-### 5.5 Cache Format, Naming Convention, Tagging & Waveform Minibar Integration
-- **Storage Layout**: Saved flat directly inside `<YouTube Cache Directory>` (no subfolders).
-- **Filename Pattern**:
-  - **`{YYMMDD_HHMMSS}_[{video_id}][{uploader}][{title}][{m}m{ss}s][{acodec}][{asr}][{abr}].<ext>`**
-  - `{YYMMDD_HHMMSS}`: Download timestamp (2-digit year) for chronological sorting.
-  - `[{m}m{ss}s]`: Total duration in minutes and seconds (e.g., `86m12s` even for videos over 1 hour).
-  - `.<ext>`: Original container extension from `yt-dlp -f bestaudio` (`.webm`, `.m4a`, etc.).
-- **Embedded Metadata Tags (`--add-metadata --parse-metadata "uploader:%(album)s" --ffmpeg-location ...`)**:
-  - `TITLE`: Video title (`title`)
-  - `ARTIST`: Channel name (`uploader`)
-  - `ALBUM`: Channel name (`uploader`)
-  - `DATE`: Upload date (`YYYYMMDD`)
-  - `COMMENT` / `PURL`: Video URL
-- **Completion Replacement & Waveform Minibar / Spectrum Analyzer Integration**:
-  - No temporary WAV files (e.g., `.head20_*.wav`) are ever written inside `youtube_cache`. Active downloads use dot-prefixed staging names (`.staging_...`), and only renamed final files (containing `][`) are treated as complete, preventing lock contention with playback threads.
-  - Non-playback waveform scan requests (`input_flag_playback` unset) on uncached `yt+https://...` items fail immediately via exception instead of returning silence, avoiding silent-waveform pollution in `minibar.db`.
-  - Upon completion, imports local file tags/duration into `metadb` synchronously, swaps the playlist entry to the local `file://...` via `playlist_manager::playlist_replace_item`, and re-fires selection/focus notifications.
-  - If the completed `video_id` is currently playing as `yt+https://...`, `output_snd` arms a seamless upgrade (`arm_seamless_local_track_upgrade`) and executes `playlist_execute_default_action` + deferred `playback_seek` to the current position. `output_snd` absorbs the transition flush/seek callbacks to keep `playsound.exe` and the second-segment thread uninterrupted while switching foobar2000's `Now Playing` to the real local `.webm` file (enabling immediate native Waveform Minibar drawing and Enhanced Spectrum Analyzer decoding).
+### 5.5 Local Cache & Seamless Completion Swap
+- **Cache Layout**: Stored flat inside `<YouTube Cache Directory>` (cached files are not deleted automatically; users remove unneeded files as desired via the context menu or file manager).
+- **Completion Swap**:
+  - No temporary WAV files (e.g., `.head20_*.wav`) are written inside `youtube_cache`. In-progress fetches use dot-prefixed staging names (`.staging_...`), and only finalized files are treated as complete, preventing lock contention with playback threads.
+  - Upon completion, imports local file metadata/duration into `metadb` synchronously, swaps the playlist entry to the local `file://...` via `playlist_manager::playlist_replace_item`, and re-fires selection/focus notifications.
+  - If the completed `video_id` is currently playing as `yt+https://...`, `output_snd` arms a seamless upgrade (`arm_seamless_local_track_upgrade`) and executes `playlist_execute_default_action` + deferred `playback_seek` to the current position, keeping `playsound.exe` and the second-segment thread uninterrupted while switching foobar2000's `Now Playing` to the local cache file.
 
 ### 5.6 Phased Implementation (Phase A & Phase B — Both Completed)
 - **Phase A**: Sections 5.1–5.5 (3 URL entry paths, 0ms `[QUERYING]`, live progress prefixes, `yt-dlp` nightly auto-update, playback-priority crawler, seamless local replacement, Preferences & menu toggles).
