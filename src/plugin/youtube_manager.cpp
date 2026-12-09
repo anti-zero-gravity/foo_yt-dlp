@@ -981,6 +981,25 @@ void YoutubeManager::run_download_for_id(const std::string& video_id) {
             if (dur_sec > 0) final_dur_sec = static_cast<double>(dur_sec);
 
             if (file_exists_w(downloaded_path)) {
+                if (asr_hz <= 0) {
+                    try {
+                        metadb_handle_ptr probe_h = create_local_metadb_handle(downloaded_path);
+                        if (probe_h.is_valid()) {
+                            abort_callback_dummy dummy_abort;
+                            input_info_reader::ptr reader;
+                            input_entry::g_open_for_info_read(reader, nullptr, probe_h->get_path(), dummy_abort);
+                            if (reader.is_valid()) {
+                                file_info_impl probe_info;
+                                reader->get_info(0, probe_info, dummy_abort);
+                                t_int64 sr = probe_info.info_get_int("samplerate");
+                                if (sr > 0) {
+                                    asr_hz = static_cast<int>(sr);
+                                }
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
                 std::wstring target_name = build_youtube_cache_filename(
                     ts, video_id, uploader, title, dur_sec, format_id, asr_hz, abr_kbps, ext);
                 std::wstring target_full = join_path_w(cache_dir, target_name);

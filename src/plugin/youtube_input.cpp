@@ -671,15 +671,25 @@ void remove_tracks_and_delete_files(metadb_handle_list_cref p_data, bool permane
             FB2K_console_formatter() << "foo_yt-dlp: Failed to send file(s) to Recycle Bin (code=" << rc << ").";
         }
     } else {
-        // Permanently delete each file (with brief retry for recently closed handles)
-        int failed = 0;
+        // Permanently delete each file (retry briefly, then fall back to background retry for locked scanner handles)
+        std::vector<std::wstring> locked_files;
         for (const auto& f : files_to_delete) {
-            if (!delete_file_with_retry(f, 10, 20)) {
-                ++failed;
+            if (!delete_file_with_retry(f, 25, 20)) {
+                locked_files.push_back(f);
             }
         }
-        if (failed > 0) {
-            FB2K_console_formatter() << "foo_yt-dlp: Failed to permanently delete " << failed << " file(s).";
+        if (!locked_files.empty()) {
+            std::thread([locked_files = std::move(locked_files)]() {
+                int failed = 0;
+                for (const auto& f : locked_files) {
+                    if (!delete_file_with_retry(f, 150, 100)) {
+                        ++failed;
+                    }
+                }
+                if (failed > 0) {
+                    FB2K_console_formatter() << "foo_yt-dlp: Failed to permanently delete " << failed << " locked file(s).";
+                }
+            }).detach();
         }
     }
 }

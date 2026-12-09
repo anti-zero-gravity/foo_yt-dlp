@@ -798,6 +798,9 @@ std::wstring build_youtube_cache_filename(
     std::wstring clean_uploader = sanitize_filename_field(uploader, 48);
     std::wstring clean_title = sanitize_filename_field(title, 100);
     std::wstring clean_format_id = sanitize_filename_field(format_id, 16);
+    if (to_lower_wide(clean_format_id).rfind(L"hls_", 0) == 0) {
+        clean_format_id = L"hls";
+    }
     std::wstring clean_ext = sanitize_filename_field(ext.empty() ? L"webm" : ext, 10);
     if (!clean_ext.empty() && clean_ext.front() == L'.') {
         clean_ext.erase(clean_ext.begin());
