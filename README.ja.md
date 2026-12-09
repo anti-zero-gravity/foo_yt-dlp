@@ -12,7 +12,7 @@
 
 ## 主な機能
 
-- **YouTube URL 追加（単体動画 / プレイリスト）**:
+- **YouTube、他 URL 追加（単体動画 / プレイリスト）**:
   - ブラウザからのドラッグ＆ドロップ、`File > Add location...`（`Ctrl+U`）、`File > Add YouTube URL from Clipboard`（`Preferences > Keyboard Shortcuts` で `Ctrl+V` 等に割り当て可／選択曲の直前へ挿入）に対応。
 - **`yt-dlp`（nightly）自動管理**:
   - 初回起動時に `yt-dlp.exe` を自動取得し、起動ごとに最新 nightly へ自動更新します。

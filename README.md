@@ -12,7 +12,7 @@
 
 ## Features
 
-- **Add YouTube URLs (Single Video / Playlist)**:
+- **Add YouTube & Other URLs (Single Video / Playlist)**:
   - Supports browser Drag & Drop, `File > Add location...` (`Ctrl+U`), and `File > Add YouTube URL from Clipboard` (can be bound to `Ctrl+V` in `Preferences > Keyboard Shortcuts`; inserts before the selected track).
 - **Automatic `yt-dlp` (nightly) Management**:
   - Downloads `yt-dlp.exe` on first launch and runs automatic updates on startup.
