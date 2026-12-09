@@ -43,7 +43,7 @@
 ---
 
 ### Notes
-- Because this component was originally built to play via an external player (`playsound.exe`) alongside [AudioThreadIsolator](https://github.com/anti-zero-gravity/AudioThreadIsolator) and [MsiAffinityUtility-v9](https://github.com/anti-zero-gravity/MsiAffinityUtility-v9), it caches audio locally for smooth playback and seeking, and includes an optional `yt-dlp Audio Bridge (playsound.exe)` output device (not required for standard foobar2000 output).
+- Because this component was originally built to play via the bundled external player (`playsound.exe`, automatically unpacked into the component folder on install) alongside [AudioThreadIsolator](https://github.com/anti-zero-gravity/AudioThreadIsolator) and [MsiAffinityUtility-v9](https://github.com/anti-zero-gravity/MsiAffinityUtility-v9), it caches audio locally for smooth playback and seeking, and includes an optional `yt-dlp Audio Bridge (playsound.exe)` output device (not required for standard foobar2000 output).
 - Cached files are not deleted automatically. Please manage and remove unneeded cache files yourself (you can use `Remove & Send to Recycle Bin` or `Remove & Delete Permanently` from the `yt-dlp ▶` context menu).
 
 ## License

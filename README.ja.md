@@ -43,7 +43,7 @@
 ---
 
 ### 補足
-- 本来は [AudioThreadIsolator](https://github.com/anti-zero-gravity/AudioThreadIsolator) や [MsiAffinityUtility-v9](https://github.com/anti-zero-gravity/MsiAffinityUtility-v9) と組み合わせて外部プレイヤー（`playsound.exe`）で再生する用途として作ったため、スムーズな再生とシークを行う目的で音声をローカルへキャッシュする仕組みになっており、オプションの出力デバイスとして `yt-dlp Audio Bridge (playsound.exe)` も同梱されています（通常の foobar2000 出力では選択不要です）。
+- 本来は [AudioThreadIsolator](https://github.com/anti-zero-gravity/AudioThreadIsolator) や [MsiAffinityUtility-v9](https://github.com/anti-zero-gravity/MsiAffinityUtility-v9) と組み合わせて、コンポーネント導入時に自動で配置される同梱の外部プレイヤー（`playsound.exe`）で再生する用途として作ったため、スムーズな再生とシークを行う目的で音声をローカルへキャッシュする仕組みになっており、オプションの出力デバイスとして `yt-dlp Audio Bridge (playsound.exe)` も同梱されています（通常の foobar2000 出力では選択不要です）。
 - キャッシュファイルは自動削除されないため、ご自身の管理下で不要になったファイルを随時削除してください（右クリックの `yt-dlp ▶` 内 `Remove & Send to Recycle Bin` / `Remove & Delete Permanently` からプレイリスト除去と同時に削除できます）。
 
 ## ライセンス
