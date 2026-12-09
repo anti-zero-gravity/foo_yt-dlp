@@ -11,16 +11,21 @@ struct YoutubeTrackMeta {
     std::string uploader;
     std::string upload_date; // YYYYMMDD
     double      duration_sec = 0.0;
+    bool        is_live = false;
 };
 
-// URL classification & ID extraction
+// URL classification & ID/key extraction (11-char YouTube ID or 12-char deterministic site key)
 bool is_yt_scheme_url(std::string_view url);
 std::string strip_yt_scheme(std::string_view url);
 bool is_youtube_url(std::string_view url);
 bool is_youtube_playlist_only_url(std::string_view url);
+bool is_youtube_video_id(std::string_view id);
+bool is_valid_cache_key(std::string_view key);
 std::string extract_video_id(std::string_view url_or_name);
 std::string make_watch_url(std::string_view video_id);
 std::string make_yt_scheme_watch_url(std::string_view video_id);
+std::string make_yt_scheme_url(std::string_view url_or_video_id);
+std::string resolve_media_url(std::string_view raw_or_yt_url, std::string_view video_id);
 bool is_yt_query_placeholder_url(std::string_view url);
 std::string extract_yt_query_token(std::string_view url);
 std::string make_yt_query_placeholder_url(std::string_view token);
@@ -49,9 +54,10 @@ std::wstring find_cached_youtube_audio(
     const std::wstring& cache_dir,
     const std::string& video_id);
 
-// yt-dlp stdout line parsers
+// yt-dlp stdout/stderr line parsers
 bool parse_ytdlp_sleep_line(std::string_view line, int& out_wait_seconds);
 bool parse_ytdlp_progress_line(std::string_view line, double& out_percent, std::string& out_eta);
+std::string classify_ytdlp_error_reason(std::string_view error_line, uint32_t exit_code = 1);
 
 // yt-dlp -J --flat-playlist JSON parser (single video or playlist entries)
 bool parse_ytdlp_flat_json(

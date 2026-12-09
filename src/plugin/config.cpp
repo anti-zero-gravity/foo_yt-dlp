@@ -43,6 +43,41 @@ std::string wide_to_utf8(const std::wstring& wstr) {
     return out;
 }
 
+std::string to_lower_ascii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+std::string trim_ascii(std::string_view sv) {
+    size_t b = 0;
+    size_t e = sv.size();
+    while (b < e && static_cast<unsigned char>(sv[b]) <= 0x20) ++b;
+    while (e > b && static_cast<unsigned char>(sv[e - 1]) <= 0x20) --e;
+    return std::string(sv.substr(b, e - b));
+}
+
+bool is_non_local_fb2k_scheme(const char* p_path) {
+    if (!p_path || !*p_path) return false;
+    return _strnicmp(p_path, "http://", 7) == 0 ||
+           _strnicmp(p_path, "https://", 8) == 0 ||
+           _strnicmp(p_path, "yt+", 3) == 0 ||
+           _strnicmp(p_path, "fy+", 3) == 0 ||
+           _strnicmp(p_path, "unpack://", 9) == 0;
+}
+
+void join_or_detach_thread(std::thread& t) {
+    if (!t.joinable()) return;
+    if (t.get_id() == std::this_thread::get_id()) {
+        t.detach();
+    } else {
+        t.join();
+    }
+}
+
 static std::wstring trim_quotes_and_spaces(const std::wstring& s) {
     size_t b = 0;
     size_t e = s.size();
@@ -233,15 +268,11 @@ std::wstring resolve_ffmpeg_exe_path(
 
     // 3. foobar2000 profile folder / foo_yt-dlp\tools (and legacy fb2k-playsound\tools / fb2k-snd\tools fallback)
     if (!profile_dir.empty()) {
-        std::wstring prof_tools = find_ffmpeg_recursive(
-            join_path_w(join_path_w(profile_dir, L"foo_yt-dlp"), L"tools"), 3);
-        if (!prof_tools.empty()) return prof_tools;
-        prof_tools = find_ffmpeg_recursive(
-            join_path_w(join_path_w(profile_dir, L"fb2k-playsound"), L"tools"), 3);
-        if (!prof_tools.empty()) return prof_tools;
-        std::wstring legacy_tools = find_ffmpeg_recursive(
-            join_path_w(join_path_w(profile_dir, L"fb2k-snd"), L"tools"), 3);
-        if (!legacy_tools.empty()) return legacy_tools;
+        for (const wchar_t* folder : { L"foo_yt-dlp", L"fb2k-playsound", L"fb2k-snd" }) {
+            std::wstring prof_tools = find_ffmpeg_recursive(
+                join_path_w(join_path_w(profile_dir, folder), L"tools"), 3);
+            if (!prof_tools.empty()) return prof_tools;
+        }
     }
 
     // 4. Environment PATH (SearchPathW)
@@ -709,14 +740,21 @@ std::wstring get_fb2k_profile_dir_w() {
     return expand_and_trim_path(L"%TEMP%");
 }
 
+std::wstring get_plugin_data_dir_w() {
+    return join_path_w(get_fb2k_profile_dir_w(), L"foo_yt-dlp");
+}
+
+std::wstring get_plugin_tools_dir_w() {
+    return join_path_w(get_plugin_data_dir_w(), L"tools");
+}
+
 std::wstring get_effective_wav_dir_w(const char* override_utf8) {
     std::wstring raw = override_utf8 ? utf8_to_wide(override_utf8) : utf8_to_wide(cfg_wav_dir.get().c_str());
     std::wstring dir = expand_and_trim_path(raw);
     if (!dir.empty()) {
         return get_full_path_w(dir);
     }
-    std::wstring prof = get_fb2k_profile_dir_w();
-    return join_path_w(prof, L"foo_yt-dlp");
+    return get_plugin_data_dir_w();
 }
 
 std::wstring get_target_wav_path_w(const char* override_wav_dir_utf8) {
@@ -740,12 +778,7 @@ std::wstring get_effective_ffmpeg_exe_w(const char* override_utf8) {
 std::wstring get_effective_youtube_dir_w(const char* override_utf8) {
     std::wstring raw = override_utf8 ? utf8_to_wide(override_utf8) : utf8_to_wide(cfg_youtube_dir.get().c_str());
     std::wstring dir = expand_and_trim_path(raw);
-    if (dir.empty()) {
-        dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"foo_yt-dlp"), L"youtube_cache");
-    } else {
-        dir = get_full_path_w(dir);
-    }
-    return dir;
+    return dir.empty() ? join_path_w(get_plugin_data_dir_w(), L"youtube_cache") : get_full_path_w(dir);
 }
 
 bool open_url_in_browser(const std::wstring& url, const std::wstring& browser_exe) {
@@ -766,15 +799,11 @@ std::wstring get_effective_browser_exe_w(const char* override_utf8) {
 }
 
 std::wstring get_ytdlp_exe_path_w() {
-    return join_path_w(join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"foo_yt-dlp"), L"tools"), L"yt-dlp.exe");
+    return join_path_w(get_plugin_tools_dir_w(), L"yt-dlp.exe");
 }
 
 std::wstring fb2k_location_to_local_native_path_w(const char* p_path) {
-    if (!p_path || !*p_path) return {};
-    if (_strnicmp(p_path, "http://", 7) == 0 ||
-        _strnicmp(p_path, "https://", 8) == 0 ||
-        _strnicmp(p_path, "yt+", 3) == 0 ||
-        _strnicmp(p_path, "unpack://", 9) == 0) {
+    if (!p_path || !*p_path || is_non_local_fb2k_scheme(p_path)) {
         return {};
     }
     pfc::string8 display;
@@ -782,6 +811,15 @@ std::wstring fb2k_location_to_local_native_path_w(const char* p_path) {
     std::string s = display.c_str();
     if (s.rfind("file://", 0) == 0) s = s.substr(7);
     return utf8_to_wide(s);
+}
+
+metadb_handle_ptr create_local_metadb_handle(const std::wstring& local_path) {
+    if (local_path.empty()) return {};
+    pfc::string8 canonical;
+    filesystem::g_get_canonical_path(wide_to_utf8(local_path).c_str(), canonical);
+    metadb_handle_ptr handle;
+    metadb::get()->handle_create(handle, make_playable_location(canonical.c_str(), 0));
+    return handle;
 }
 
 uint32_t get_effective_flying_overlap_ms() {

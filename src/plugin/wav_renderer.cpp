@@ -34,6 +34,27 @@ bool delete_file_with_retry(const std::wstring& path, int max_attempts, DWORD sl
     return false;
 }
 
+bool move_file_replace_with_retry(
+    const std::wstring& src,
+    const std::wstring& dst,
+    DWORD flags,
+    int max_attempts,
+    DWORD sleep_ms) {
+    for (int i = 0; i < max_attempts; ++i) {
+        if (MoveFileExW(src.c_str(), dst.c_str(), flags)) {
+            return true;
+        }
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return false;
+        }
+        if (i + 1 < max_attempts) {
+            Sleep(sleep_ms);
+        }
+    }
+    return false;
+}
+
 bool ensure_directory_exists(const std::wstring& dir_path) {
     if (dir_path.empty()) return false;
     if (dir_exists_w(dir_path)) return true;
@@ -766,7 +787,7 @@ static bool render_youtube_early_head_to_wav(
 
     std::wstring ytdlp_exe;
     std::string ready_err;
-    if (!YoutubeManager::instance().ensure_ytdlp_exe_ready(ytdlp_exe, &cancel_flag, &ready_err)) {
+    if (!YoutubeManager::instance().ensure_ytdlp_ready(ytdlp_exe, &cancel_flag, &ready_err)) {
         if (out_error) *out_error = utf8_to_wide(ready_err);
         return false;
     }
@@ -850,7 +871,7 @@ static bool render_youtube_early_head_to_wav(
     };
 
     std::wstring ytdlp_cmd = quote_win32_arg(ytdlp_exe) +
-        L" -f bestaudio --no-playlist --no-part --quiet --no-warnings -o - " +
+        L" -f bestaudio --no-playlist --match-filter \"!is_live\" --no-part --quiet --no-warnings -o - " +
         quote_win32_arg(utf8_to_wide(watch_url));
 
     std::wstring ff_cmd = quote_win32_arg(ffmpeg_exe) +
@@ -939,10 +960,7 @@ static bool render_youtube_early_head_to_wav(
     }
 
     if (use_dsp_temp) {
-        pfc::string8 canonical;
-        filesystem::g_get_canonical_path(wide_to_utf8(pipe_out_wav).c_str(), canonical);
-        metadb_handle_ptr tmp_track;
-        metadb::get()->handle_create(tmp_track, make_playable_location(canonical.c_str(), 0));
+        metadb_handle_ptr tmp_track = create_local_metadb_handle(pipe_out_wav);
         double dsp_dur = 0.0;
         bool dsp_ok = render_via_fb2k_decoder(
             tmp_track, 0.0, true, output_wav_path, cancel_flag, &dsp_dur, out_error);
@@ -999,7 +1017,7 @@ bool render_track_to_wav(
             std::wstring early_err;
             if (render_youtube_early_head_to_wav(
                     vid,
-                    make_watch_url(vid),
+                    resolve_media_url(raw_fb2k_path, vid),
                     seek_offset_sec,
                     mode,
                     ffmpeg_exe,
@@ -1058,10 +1076,7 @@ bool render_track_to_wav(
         }
 
         // DSP mode or FFmpeg fallback: decode the downloaded local file through foobar2000 decoder (+ DSP)
-        pfc::string8 canonical;
-        filesystem::g_get_canonical_path(wide_to_utf8(yt_local_path).c_str(), canonical);
-        metadb_handle_ptr local_track;
-        metadb::get()->handle_create(local_track, make_playable_location(canonical.c_str(), 0));
+        metadb_handle_ptr local_track = create_local_metadb_handle(yt_local_path);
         return render_via_fb2k_decoder(
             local_track,
             seek_offset_sec,

@@ -220,13 +220,7 @@ void PlaysoundRunner::stop() {
         }
     }
 
-    if (watcher_to_join.joinable()) {
-        if (watcher_to_join.get_id() == std::this_thread::get_id()) {
-            watcher_to_join.detach();
-        } else {
-            watcher_to_join.join();
-        }
-    }
+    join_or_detach_thread(watcher_to_join);
 }
 
 bool PlaysoundRunner::is_running() const {

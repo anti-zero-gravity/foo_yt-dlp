@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "config.h"
 #include "guids.h"
+#include "wav_renderer.h"
 #include "youtube_manager.h"
 #include "youtube_utils.h"
 
@@ -75,7 +76,7 @@ public:
         if (m_video_id.empty()) {
             throw exception_io_unsupported_format();
         }
-        m_watch_url = make_watch_url(m_video_id);
+        m_watch_url = resolve_media_url(p_path, m_video_id);
         m_is_fy_scheme = (_strnicmp(p_path, "fy+http", 7) == 0);
         if (!m_is_fy_scheme) {
             YoutubeManager::instance().ensure_registered_and_queued(m_video_id, m_watch_url);
@@ -116,46 +117,8 @@ public:
             return;
         }
 
-        if (m_is_fy_scheme && is_playback && !m_video_id.empty()) {
-            YoutubeManager::instance().ensure_registered_and_queued(m_video_id, m_watch_url);
-            const std::string cur_vid = m_video_id;
-            fb2k::inMainThread([cur_vid]() {
-                auto pm = playlist_manager::get();
-                metadb_handle_ptr next_h;
-                pfc::list_t<t_playback_queue_item> q;
-                pm->queue_get_contents(q);
-                if (q.get_count() > 0 && q[0].m_handle.is_valid()) {
-                    next_h = q[0].m_handle;
-                } else {
-                    t_size pl = pm->get_playing_playlist();
-                    if (pl == pfc_infinite) pl = pm->get_active_playlist();
-                    if (pl == pfc_infinite) return;
-                    const t_size cnt = pm->playlist_get_item_count(pl);
-                    t_size cur_idx = pfc_infinite;
-                    for (t_size i = 0; i < cnt; ++i) {
-                        metadb_handle_ptr h;
-                        if (!pm->playlist_get_item_handle(h, pl, i) || !h.is_valid()) continue;
-                        if (extract_video_id(h->get_path()) == cur_vid) {
-                            cur_idx = i;
-                            YoutubeManager::instance().set_crawl_anchor(pl, i);
-                            break;
-                        }
-                    }
-                    if (cur_idx != pfc_infinite && cur_idx + 1 < cnt) {
-                        pm->playlist_get_item_handle(next_h, pl, cur_idx + 1);
-                    }
-                }
-                if (next_h.is_valid()) {
-                    const char* np = next_h->get_path();
-                    if (np && is_yt_scheme_url(np) && !is_yt_query_placeholder_url(np)) {
-                        std::string next_vid = extract_video_id(np);
-                        std::wstring dummy_local;
-                        if (!next_vid.empty() && next_vid != cur_vid && !YoutubeManager::instance().try_get_cached_local_file(next_vid, dummy_local)) {
-                            YoutubeManager::instance().ensure_registered_and_queued(next_vid, make_watch_url(next_vid));
-                        }
-                    }
-                }
-            });
+        if (is_playback && !m_video_id.empty()) {
+            YoutubeManager::instance().on_track_playback_started(m_video_id, m_watch_url, m_is_fy_scheme);
         }
 
         if (!m_video_id.empty()) {
@@ -330,8 +293,9 @@ public:
         if (vid.empty()) {
             throw exception_io_unsupported_format();
         }
-        std::string yt_url = make_yt_scheme_watch_url(vid);
-        YoutubeManager::instance().ensure_registered_and_queued(vid, make_watch_url(vid));
+        std::string watch = resolve_media_url(p_path, vid);
+        std::string yt_url = make_yt_scheme_url(watch);
+        YoutubeManager::instance().ensure_registered_and_queued(vid, watch);
         p_out = yt_url.c_str();
     }
 };
@@ -343,6 +307,12 @@ static service_factory_single_t<youtube_link_resolver> g_youtube_link_resolver_f
 //    - "Add YouTube URL from Clipboard"
 //    - "Auto-play on Add" (checked toggle)
 // ============================================================================
+
+constexpr char kMenuAddFromClipboardName[] = "Add YouTube URL from Clipboard";
+constexpr char kMenuAutoPlayName[]         = "Auto-play on Add";
+constexpr char kMenuAutoPlayDesc[]         = "Automatically starts 20s early-play when a YouTube URL is added.";
+constexpr char kMenuSaveAboveName[]        = "Save to Above Track's Folder";
+constexpr char kMenuSaveAboveDesc[]        = "Saves downloaded YouTube audio into the folder of the track directly above the insertion point (falls back to YouTube Cache if unavailable).";
 
 class youtube_clipboard_mainmenu : public mainmenu_commands {
 public:
@@ -356,11 +326,11 @@ public:
 
     void get_name(t_uint32 p_index, pfc::string_base& p_out) override {
         if (p_index == 0) {
-            p_out = "Add YouTube URL from Clipboard";
+            p_out = kMenuAddFromClipboardName;
         } else if (p_index == 1) {
-            p_out = "Auto-play on Add";
+            p_out = kMenuAutoPlayName;
         } else {
-            p_out = "Save to Above Track's Folder";
+            p_out = kMenuSaveAboveName;
         }
     }
 
@@ -368,9 +338,9 @@ public:
         if (p_index == 0) {
             p_out = "Adds YouTube video or playlist URL(s) from the clipboard to the active playlist via yt-dlp.";
         } else if (p_index == 1) {
-            p_out = "Automatically starts 20s early-play when a YouTube URL is added.";
+            p_out = kMenuAutoPlayDesc;
         } else {
-            p_out = "Saves downloaded YouTube audio into the folder of the track directly above the insertion point (falls back to WebM Cache if unavailable).";
+            p_out = kMenuSaveAboveDesc;
         }
         return true;
     }
@@ -425,11 +395,9 @@ std::string resolve_track_browser_url(const metadb_handle_ptr& track) {
     if (path && *path) {
         if (is_youtube_url(path) && !is_yt_query_placeholder_url(path)) {
             std::string vid = extract_video_id(path);
-            if (!vid.empty()) return make_watch_url(vid);
-            if (_strnicmp(path, "yt+http", 7) == 0 || _strnicmp(path, "fy+http", 7) == 0) {
-                return std::string(path + 3);
-            }
-            return std::string(path);
+            std::string resolved = resolve_media_url(path, vid);
+            if (!resolved.empty()) return resolved;
+            return strip_yt_scheme(path);
         }
         if (_strnicmp(path, "https://", 8) == 0 || _strnicmp(path, "http://", 7) == 0) {
             return std::string(path);
@@ -448,25 +416,10 @@ std::string resolve_track_browser_url(const metadb_handle_ptr& track) {
         }
     }
 
-    // Fallback: extract [video_id] from cached YouTube filename "{ts}_[{id}][...].ext"
+    // Fallback: extract 11-char YouTube [video_id] from cached filename "{ts}_[{id}][...].ext"
     if (path && *path) {
-        std::string p(path);
-        size_t slash = p.find_last_of("/\\");
-        std::string fname = (slash != std::string::npos) ? p.substr(slash + 1) : p;
-        size_t pos = fname.find("_[");
-        if (pos != std::string::npos && pos + 2 + 11 + 2 <= fname.size()) {
-            std::string cand = fname.substr(pos + 2, 11);
-            bool valid_id = (fname[pos + 13] == ']' && fname[pos + 14] == '[');
-            for (char c : cand) {
-                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) {
-                    valid_id = false;
-                    break;
-                }
-            }
-            if (valid_id) {
-                return make_watch_url(cand);
-            }
-        }
+        std::string vid = extract_video_id(path);
+        if (is_youtube_video_id(vid)) return make_watch_url(vid);
     }
     return {};
 }
@@ -477,7 +430,7 @@ public:
     unsigned get_num_items() override { return 1; }
 
     void get_item_name(unsigned, pfc::string_base& p_out) override {
-        p_out = "Add YouTube URL from Clipboard";
+        p_out = kMenuAddFromClipboardName;
     }
 
     void context_command(unsigned, metadb_handle_list_cref, const GUID&) override {
@@ -514,9 +467,9 @@ public:
         if (p_index == 0) {
             p_out = "Open URL in Browser";
         } else if (p_index == 1) {
-            p_out = "Auto-play on Add";
+            p_out = kMenuAutoPlayName;
         } else {
-            p_out = "Save to Above Track's Folder";
+            p_out = kMenuSaveAboveName;
         }
     }
 
@@ -587,9 +540,9 @@ public:
         if (p_index == 0) {
             p_out = "Opens the selected track's URL in the configured browser (or default browser).";
         } else if (p_index == 1) {
-            p_out = "Automatically starts 20s early-play when a YouTube URL is added.";
+            p_out = kMenuAutoPlayDesc;
         } else {
-            p_out = "Saves downloaded YouTube audio into the folder of the track directly above the insertion point (falls back to WebM Cache if unavailable).";
+            p_out = kMenuSaveAboveDesc;
         }
         return true;
     }
@@ -721,20 +674,9 @@ void remove_tracks_and_delete_files(metadb_handle_list_cref p_data, bool permane
         // Permanently delete each file (with brief retry for recently closed handles)
         int failed = 0;
         for (const auto& f : files_to_delete) {
-            bool deleted = false;
-            for (int attempt = 0; attempt < 10; ++attempt) {
-                if (DeleteFileW(f.c_str())) {
-                    deleted = true;
-                    break;
-                }
-                DWORD err = GetLastError();
-                if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
-                    deleted = true;
-                    break;
-                }
-                Sleep(20);
+            if (!delete_file_with_retry(f, 10, 20)) {
+                ++failed;
             }
-            if (!deleted) ++failed;
         }
         if (failed > 0) {
             FB2K_console_formatter() << "foo_yt-dlp: Failed to permanently delete " << failed << " file(s).";

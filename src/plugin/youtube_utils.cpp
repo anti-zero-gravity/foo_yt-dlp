@@ -12,15 +12,6 @@ namespace fb2k_playsound {
 
 namespace {
 
-std::string to_lower_ascii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char c : s) {
-        out.push_back(static_cast<char>(std::tolower(c)));
-    }
-    return out;
-}
-
 std::wstring to_lower_wide(std::wstring_view s) {
     std::wstring out;
     out.reserve(s.size());
@@ -43,12 +34,121 @@ bool is_valid_video_id(std::string_view id) {
     return true;
 }
 
-std::string trim_ascii(std::string_view sv) {
-    size_t b = 0;
-    size_t e = sv.size();
-    while (b < e && std::isspace(static_cast<unsigned char>(sv[b]))) ++b;
-    while (e > b && std::isspace(static_cast<unsigned char>(sv[e - 1]))) --e;
-    return std::string(sv.substr(b, e - b));
+bool is_generic_cache_key(std::string_view key) {
+    // 12-char format: "<2 lowercase letters>_<9 lowercase alphanumeric base36 chars>"
+    if (key.size() != 12 || key[2] != '_') return false;
+    auto is_lower_alpha = [](char c) { return c >= 'a' && c <= 'z'; };
+    auto is_base36 = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z'); };
+    if (!is_lower_alpha(key[0]) || !is_lower_alpha(key[1])) return false;
+    for (size_t i = 3; i < 12; ++i) {
+        if (!is_base36(key[i])) return false;
+    }
+    return true;
+}
+
+bool split_http_url(std::string_view url, std::string& out_scheme, std::string& out_host, std::string& out_rest) {
+    std::string clean = strip_yt_scheme(url);
+    std::string lower = to_lower_ascii(clean);
+    size_t prefix_len = 0;
+    if (lower.rfind("https://", 0) == 0) {
+        out_scheme = "https";
+        prefix_len = 8;
+    } else if (lower.rfind("http://", 0) == 0) {
+        out_scheme = "http";
+        prefix_len = 7;
+    } else {
+        return false;
+    }
+
+    size_t slash = clean.find('/', prefix_len);
+    std::string host = (slash == std::string::npos)
+                           ? lower.substr(prefix_len)
+                           : lower.substr(prefix_len, slash - prefix_len);
+    size_t colon = host.find(':');
+    if (colon != std::string::npos) host.resize(colon);
+    if (host.empty() || host.find('.') == std::string::npos) return false;
+
+    out_host = std::move(host);
+    out_rest = (slash == std::string::npos) ? std::string() : clean.substr(slash);
+    return true;
+}
+
+bool is_youtube_host(std::string_view host) {
+    return host == "youtube.com" ||
+           host == "www.youtube.com" ||
+           host == "m.youtube.com" ||
+           host == "music.youtube.com" ||
+           host == "youtu.be" ||
+           host == "www.youtu.be";
+}
+
+// Returns 2-letter site code for supported non-YouTube domains, or empty if not in auto-accept list.
+const char* get_supported_external_site_code(std::string_view host) {
+    if (host == "soundcloud.com" || host == "www.soundcloud.com" ||
+        host == "m.soundcloud.com" || host == "on.soundcloud.com") {
+        return "sc";
+    }
+    if (host == "bandcamp.com" ||
+        (host.size() > 13 && host.compare(host.size() - 13, 13, ".bandcamp.com") == 0)) {
+        return "bc";
+    }
+    if (host == "mixcloud.com" || host == "www.mixcloud.com" || host == "m.mixcloud.com") {
+        return "mc";
+    }
+    if (host == "nicovideo.jp" || host == "www.nicovideo.jp" ||
+        host == "sp.nicovideo.jp" || host == "nico.ms") {
+        return "nc";
+    }
+    if (host == "bilibili.com" || host == "www.bilibili.com" ||
+        host == "m.bilibili.com" || host == "b23.tv") {
+        return "bl";
+    }
+    if (host == "vimeo.com" || host == "www.vimeo.com" || host == "player.vimeo.com") {
+        return "vm";
+    }
+    if (host == "dailymotion.com" || host == "www.dailymotion.com" || host == "dai.ly") {
+        return "dm";
+    }
+    return nullptr;
+}
+
+std::string normalize_url_for_hash(std::string_view scheme, std::string_view host, std::string_view rest) {
+    std::string path_query(rest);
+    size_t hash_pos = path_query.find('#');
+    if (hash_pos != std::string::npos) {
+        path_query.resize(hash_pos);
+    }
+    while (path_query.size() > 1 && path_query.back() == '/') {
+        path_query.pop_back();
+    }
+    std::string norm;
+    norm.reserve(scheme.size() + 3 + host.size() + path_query.size());
+    norm.append(scheme);
+    norm.append("://");
+    norm.append(host);
+    norm.append(path_query);
+    return norm;
+}
+
+std::string make_generic_url_key(std::string_view site_code, std::string_view normalized_url) {
+    // 64-bit FNV-1a hash encoded into 9-char base36 (36^9 ~= 1.01e14 space)
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : normalized_url) {
+        h ^= static_cast<uint64_t>(c);
+        h *= 1099511628211ULL;
+    }
+    static constexpr char kBase36[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    char buf[9]{};
+    for (int i = 8; i >= 0; --i) {
+        buf[i] = kBase36[h % 36ULL];
+        h /= 36ULL;
+    }
+    std::string key;
+    key.reserve(12);
+    key.append(site_code.substr(0, 2));
+    key.push_back('_');
+    key.append(buf, 9);
+    return key;
 }
 
 // ============================================================================
@@ -58,6 +158,7 @@ std::string trim_ascii(std::string_view sv) {
 struct JsonValue {
     enum class Type { Null, Bool, Number, String, Array, Object };
     Type type = Type::Null;
+    bool bool_val = false;
     double number_val = 0.0;
     std::string string_val;
     std::vector<JsonValue> array_val;
@@ -281,11 +382,13 @@ private:
         if (m_src.substr(m_pos, 4) == "true") {
             m_pos += 4;
             out.type = JsonValue::Type::Bool;
+            out.bool_val = true;
             return true;
         }
         if (m_src.substr(m_pos, 5) == "false") {
             m_pos += 5;
             out.type = JsonValue::Type::Bool;
+            out.bool_val = false;
             return true;
         }
         if (m_src.substr(m_pos, 4) == "null") {
@@ -302,20 +405,61 @@ private:
 };
 
 void extract_meta_from_json_object(const JsonValue& obj, YoutubeTrackMeta& out) {
+    if (const JsonValue* v = obj.find("is_live"); v && v->type == JsonValue::Type::Bool && v->bool_val) {
+        out.is_live = true;
+    }
+    if (const JsonValue* v = obj.find("live_status"); v && v->type == JsonValue::Type::String) {
+        if (v->string_val == "is_live" || v->string_val == "is_upcoming") {
+            out.is_live = true;
+        }
+    }
+
+    std::string candidate_url;
+    if (const JsonValue* v = obj.find("webpage_url"); v && v->type == JsonValue::Type::String) {
+        std::string u = trim_ascii(v->string_val);
+        if (u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0) {
+            candidate_url = std::move(u);
+        }
+    }
+    if (candidate_url.empty()) {
+        if (const JsonValue* v = obj.find("url"); v && v->type == JsonValue::Type::String) {
+            std::string u = trim_ascii(v->string_val);
+            if (u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0) {
+                candidate_url = std::move(u);
+            }
+        }
+    }
+
+    std::string raw_id;
     if (const JsonValue* v = obj.find("id")) {
-        std::string id = v->as_string();
-        if (is_valid_video_id(id)) {
-            out.video_id = id;
+        raw_id = v->as_string();
+    }
+
+    bool candidate_is_yt = false;
+    if (!candidate_url.empty()) {
+        std::string sch, host, rest;
+        if (split_http_url(candidate_url, sch, host, rest) && is_youtube_host(host)) {
+            candidate_is_yt = true;
         }
     }
-    if (out.video_id.empty()) {
-        if (const JsonValue* v = obj.find("url")) {
-            out.video_id = extract_video_id(v->as_string());
-        }
-    }
-    if (!out.video_id.empty()) {
+
+    if (is_valid_video_id(raw_id) && (candidate_url.empty() || candidate_is_yt)) {
+        out.video_id = raw_id;
         out.watch_url = make_watch_url(out.video_id);
+    } else if (!candidate_url.empty()) {
+        out.watch_url = candidate_url;
+        out.video_id = extract_video_id(candidate_url);
+        if (out.video_id.empty()) {
+            // Fallback for yt+ explicit arbitrary site URLs returned from yt-dlp JSON
+            out.video_id = extract_video_id("yt+" + candidate_url);
+        }
+    } else if (const JsonValue* v = obj.find("url")) {
+        out.video_id = extract_video_id(v->as_string());
+        if (is_valid_video_id(out.video_id)) {
+            out.watch_url = make_watch_url(out.video_id);
+        }
     }
+
     if (const JsonValue* v = obj.find("title")) {
         out.title = v->as_string();
     }
@@ -356,62 +500,73 @@ std::string strip_yt_scheme(std::string_view url) {
     return trimmed;
 }
 
+bool is_youtube_video_id(std::string_view id) {
+    return is_valid_video_id(id);
+}
+
+bool is_valid_cache_key(std::string_view key) {
+    return is_valid_video_id(key) || is_generic_cache_key(key);
+}
+
 bool is_youtube_url(std::string_view url) {
-    std::string s = to_lower_ascii(strip_yt_scheme(url));
-    if (s.rfind("https://", 0) == 0) {
-        s.erase(0, 8);
-    } else if (s.rfind("http://", 0) == 0) {
-        s.erase(0, 7);
-    } else {
-        return false;
-    }
+    if (is_yt_query_placeholder_url(url)) return true;
 
-    size_t slash = s.find('/');
-    std::string host = (slash == std::string::npos) ? s : s.substr(0, slash);
-    size_t colon = host.find(':');
-    if (colon != std::string::npos) host.resize(colon);
+    const bool has_explicit_scheme = is_yt_scheme_url(url);
+    std::string scheme, host, rest;
+    if (!split_http_url(url, scheme, host, rest)) return false;
 
-    const bool is_yt_host =
-        (host == "youtube.com" ||
-         host == "www.youtube.com" ||
-         host == "m.youtube.com" ||
-         host == "music.youtube.com" ||
-         host == "youtu.be" ||
-         host == "www.youtu.be");
-
-    if (!is_yt_host) return false;
-    if (slash == std::string::npos) return false;
-
-    std::string path_query = s.substr(slash);
-    if (host == "youtu.be" || host == "www.youtu.be") {
+    if (is_youtube_host(host)) {
+        if (rest.empty()) return false;
+        std::string lower_rest = to_lower_ascii(rest);
+        if (host == "youtu.be" || host == "www.youtu.be") {
+            return !extract_video_id(url).empty();
+        }
+        if (lower_rest.rfind("/playlist", 0) == 0 && lower_rest.find("list=") != std::string::npos) {
+            return true;
+        }
         return !extract_video_id(url).empty();
     }
-    if (path_query.rfind("/playlist", 0) == 0 && path_query.find("list=") != std::string::npos) {
-        return true;
+
+    // Supported external audio/video sites require a non-root path
+    if (get_supported_external_site_code(host) != nullptr) {
+        return rest.size() >= 2;
     }
-    return !extract_video_id(url).empty();
+
+    // Explicit yt+/fy+ scheme allows any yt-dlp supported domain
+    return has_explicit_scheme;
 }
 
 bool is_youtube_playlist_only_url(std::string_view url) {
-    std::string s = to_lower_ascii(strip_yt_scheme(url));
-    if (s.find("youtube.com/playlist") != std::string::npos &&
-        s.find("list=") != std::string::npos &&
-        extract_video_id(url).empty()) {
-        return true;
+    std::string scheme, host, rest;
+    if (!split_http_url(url, scheme, host, rest)) return false;
+    std::string lower_rest = to_lower_ascii(rest);
+
+    if (is_youtube_host(host)) {
+        return lower_rest.rfind("/playlist", 0) == 0 &&
+               lower_rest.find("list=") != std::string::npos &&
+               extract_video_id(url).empty();
+    }
+    const char* code = get_supported_external_site_code(host);
+    if (code && std::strcmp(code, "sc") == 0) {
+        return lower_rest.find("/sets/") != std::string::npos;
+    }
+    if (code && std::strcmp(code, "bc") == 0) {
+        return lower_rest.find("/album/") != std::string::npos;
     }
     return false;
 }
 
 std::string extract_video_id(std::string_view url_or_name) {
     if (is_yt_query_placeholder_url(url_or_name)) return {};
+    const bool has_explicit_scheme = is_yt_scheme_url(url_or_name);
     std::string s = strip_yt_scheme(url_or_name);
     if (s.empty()) return {};
 
-    if (is_valid_video_id(s)) {
+    if (is_valid_cache_key(s)) {
         return s;
     }
 
-    // Check query parameter ?v= or &v=
+    // Check YouTube URL markers (?v=, &v=, youtu.be/, /shorts/, /embed/, /live/)
     auto check_marker = [&](std::string_view marker) -> std::string {
         size_t pos = 0;
         while ((pos = s.find(marker, pos)) != std::string::npos) {
@@ -433,17 +588,32 @@ std::string extract_video_id(std::string_view url_or_name) {
         if (!found.empty()) return found;
     }
 
-    // Check filename patterns: "_[<11chars>][" or "^<11chars>["
+    // Check cached filename patterns: "_[<11 or 12 chars>]" or "^<11chars>["
     {
         size_t pos = s.find("_[");
-        if (pos != std::string::npos && pos + 2 + 11 < s.size() && s[pos + 2 + 11] == ']') {
-            std::string_view cand(s.data() + pos + 2, 11);
-            if (is_valid_video_id(cand)) return std::string(cand);
+        if (pos != std::string::npos) {
+            size_t close = s.find(']', pos + 2);
+            if (close != std::string::npos) {
+                std::string_view cand(s.data() + pos + 2, close - (pos + 2));
+                if (is_valid_cache_key(cand)) return std::string(cand);
+            }
         }
     }
     if (s.size() >= 12 && s[11] == '[') {
         std::string_view cand(s.data(), 11);
         if (is_valid_video_id(cand)) return std::string(cand);
+    }
+
+    // Non-YouTube supported URL (or explicit yt+/fy+ URL) -> deterministic 12-char key
+    std::string scheme, host, rest;
+    if (split_http_url(s, scheme, host, rest) && !is_youtube_host(host)) {
+        const char* code = get_supported_external_site_code(host);
+        if (code != nullptr && rest.size() >= 2) {
+            return make_generic_url_key(code, normalize_url_for_hash(scheme, host, rest));
+        }
+        if (has_explicit_scheme) {
+            return make_generic_url_key("xt", normalize_url_for_hash(scheme, host, rest));
+        }
     }
 
     return {};
@@ -455,6 +625,41 @@ std::string make_watch_url(std::string_view video_id) {
 
 std::string make_yt_scheme_watch_url(std::string_view video_id) {
     return "yt+https://www.youtube.com/watch?v=" + std::string(video_id);
+}
+
+std::string make_yt_scheme_url(std::string_view url_or_video_id) {
+    std::string clean = strip_yt_scheme(url_or_video_id);
+    if (clean.empty()) return {};
+    if (is_valid_video_id(clean)) {
+        return make_yt_scheme_watch_url(clean);
+    }
+    std::string lower = to_lower_ascii(clean);
+    if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0) {
+        std::string scheme, host, rest;
+        if (split_http_url(clean, scheme, host, rest) && is_youtube_host(host)) {
+            std::string vid = extract_video_id(clean);
+            if (!vid.empty()) return make_yt_scheme_watch_url(vid);
+        }
+        return "yt+" + clean;
+    }
+    return {};
+}
+
+std::string resolve_media_url(std::string_view raw_or_yt_url, std::string_view video_id) {
+    std::string clean = strip_yt_scheme(raw_or_yt_url);
+    std::string lower = to_lower_ascii(clean);
+    if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0) {
+        std::string scheme, host, rest;
+        if (split_http_url(clean, scheme, host, rest) && is_youtube_host(host)) {
+            std::string vid = extract_video_id(clean);
+            if (!vid.empty()) return make_watch_url(vid);
+        }
+        return clean;
+    }
+    if (is_valid_video_id(video_id)) {
+        return make_watch_url(video_id);
+    }
+    return {};
 }
 
 bool is_yt_query_placeholder_url(std::string_view url) {
@@ -631,7 +836,7 @@ std::wstring find_cached_youtube_audio(
     const std::wstring& cache_dir,
     const std::string& video_id) {
 
-    if (cache_dir.empty() || !is_valid_video_id(video_id)) return {};
+    if (cache_dir.empty() || !is_valid_cache_key(video_id)) return {};
 
     std::wstring pattern = join_path_w(cache_dir, L"*");
     WIN32_FIND_DATAW fd{};
@@ -733,6 +938,107 @@ bool parse_ytdlp_progress_line(std::string_view line, double& out_percent, std::
         out_eta = "--:--";
     }
     return true;
+}
+
+std::string classify_ytdlp_error_reason(std::string_view error_line, uint32_t exit_code) {
+    std::string s = trim_ascii(error_line);
+    if (s.empty()) {
+        return "yt-dlp exit=" + std::to_string(exit_code);
+    }
+
+    // Strip leading "ERROR:" prefix if present
+    if (to_lower_ascii(s.substr(0, 6)) == "error:") {
+        s = trim_ascii(std::string_view(s).substr(6));
+    }
+
+    const std::string lower = to_lower_ascii(s);
+
+    if ((lower.find("does not pass filter") != std::string::npos && lower.find("is_live") != std::string::npos) ||
+        lower.find("live event will begin") != std::string::npos ||
+        lower.find("premieres in") != std::string::npos) {
+        return "Live stream not supported";
+    }
+    if (lower.find("drm") != std::string::npos) {
+        return "DRM protected";
+    }
+    if (lower.find("not available in your country") != std::string::npos ||
+        lower.find("not available from") != std::string::npos ||
+        lower.find("not made this video available in your country") != std::string::npos ||
+        lower.find("blocked in your country") != std::string::npos ||
+        lower.find("geo-restricted") != std::string::npos ||
+        lower.find("georestricted") != std::string::npos ||
+        lower.find("region restriction") != std::string::npos) {
+        return "Geo-restricted";
+    }
+    if (lower.find("private video") != std::string::npos ||
+        lower.find("private track") != std::string::npos ||
+        lower.find("is private") != std::string::npos) {
+        return "Private media";
+    }
+    if (lower.find("members-only") != std::string::npos ||
+        lower.find("member-only") != std::string::npos ||
+        lower.find("channel members") != std::string::npos ||
+        lower.find("join this channel") != std::string::npos) {
+        return "Members-only";
+    }
+    if (lower.find("age-restricted") != std::string::npos ||
+        lower.find("confirm your age") != std::string::npos ||
+        lower.find("inappropriate for some users") != std::string::npos) {
+        return "Age-restricted (login required)";
+    }
+    if (lower.find("requires payment") != std::string::npos ||
+        lower.find("paid video") != std::string::npos ||
+        lower.find("purchase") != std::string::npos ||
+        lower.find("premium") != std::string::npos) {
+        return "Paid/Premium content";
+    }
+    if (lower.find("confirm you're not a bot") != std::string::npos ||
+        lower.find("http error 429") != std::string::npos ||
+        lower.find("too many requests") != std::string::npos) {
+        return "Rate-limited/Bot check";
+    }
+    if (lower.find("sign in") != std::string::npos ||
+        lower.find("log in") != std::string::npos ||
+        lower.find("login") != std::string::npos ||
+        lower.find("cookies") != std::string::npos ||
+        lower.find("authentication") != std::string::npos ||
+        lower.find("http error 401") != std::string::npos ||
+        lower.find("http error 403") != std::string::npos) {
+        return "Login/Auth required";
+    }
+    if (lower.find("video unavailable") != std::string::npos ||
+        lower.find("been removed") != std::string::npos ||
+        lower.find("no longer available") != std::string::npos ||
+        lower.find("does not exist") != std::string::npos ||
+        lower.find("http error 404") != std::string::npos ||
+        lower.find("not found") != std::string::npos ||
+        lower.find("copyright") != std::string::npos ||
+        lower.find("account associated with this video has been terminated") != std::string::npos) {
+        return "Unavailable/Removed";
+    }
+    if (lower.find("unsupported url") != std::string::npos) {
+        return "Unsupported URL";
+    }
+
+    // Strip "[extractor] id: " prefix so concise summary starts at the actual failure reason
+    if (!s.empty() && s.front() == '[') {
+        size_t rb = s.find(']');
+        if (rb != std::string::npos) {
+            size_t colon = s.find(':', rb + 1);
+            if (colon != std::string::npos && colon - rb < 40) {
+                s = trim_ascii(std::string_view(s).substr(colon + 1));
+            }
+        }
+    }
+    for (char& c : s) {
+        if (c == '[') c = '(';
+        else if (c == ']') c = ')';
+    }
+    if (s.size() > 48) {
+        s.resize(45);
+        s += "...";
+    }
+    return s.empty() ? ("yt-dlp exit=" + std::to_string(exit_code)) : s;
 }
 
 // ============================================================================

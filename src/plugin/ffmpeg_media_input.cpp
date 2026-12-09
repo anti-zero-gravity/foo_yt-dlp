@@ -22,27 +22,8 @@ namespace fb2k_playsound {
 
 namespace {
 
-std::string to_lower_ascii(const char* s) {
-    if (!s) return {};
-    std::string out;
-    while (*s) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*s))));
-        ++s;
-    }
-    return out;
-}
-
-std::string trim_ascii(const std::string& s) {
-    size_t b = 0;
-    while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
-    size_t e = s.size();
-    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
-    return s.substr(b, e - b);
-}
-
 uint32_t parse_channel_layout_token(const std::string& tok) {
-    std::string t = trim_ascii(tok);
-    for (char& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::string t = to_lower_ascii(trim_ascii(tok));
     if (t.find("mono") != std::string::npos) return 1;
     if (t.find("stereo") != std::string::npos) return 2;
     if (t.find("2.1") != std::string::npos) return 3;
@@ -493,14 +474,7 @@ public:
 
     static bool g_is_our_path(const char* p_path, const char* p_extension) {
         if (!p_path || !*p_path) return false;
-        if (is_youtube_url(p_path)) return false;
-        // Local files only (file:// or drive/UNC path)
-        if (_strnicmp(p_path, "http://", 7) == 0 ||
-            _strnicmp(p_path, "https://", 8) == 0 ||
-            _strnicmp(p_path, "yt+", 3) == 0 ||
-            _strnicmp(p_path, "unpack://", 9) == 0) {
-            return false;
-        }
+        if (is_youtube_url(p_path) || is_non_local_fb2k_scheme(p_path)) return false;
         return is_ffmpeg_media_extension(p_extension);
     }
 

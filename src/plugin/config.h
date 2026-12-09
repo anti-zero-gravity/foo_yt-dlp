@@ -1,6 +1,7 @@
 #pragma once
 #include "stdafx.h"
 #include "guids.h"
+#include <string_view>
 
 namespace fb2k_playsound {
 
@@ -14,10 +15,17 @@ inline constexpr wchar_t kDefaultSoundAliasRegSubkey[] =
 
 inline constexpr uint32_t kDefaultAffinityMask = 0u; // 0 = All CPU Cores
 
-// UTF-8 <-> UTF-16 helpers
+// UTF-8 <-> UTF-16 & ASCII string helpers
 std::wstring utf8_to_wide(const char* str);
 std::wstring utf8_to_wide(const std::string& str);
 std::string wide_to_utf8(const std::wstring& wstr);
+std::string to_lower_ascii(std::string_view s);
+inline std::string to_lower_ascii(const char* s) {
+    return s ? to_lower_ascii(std::string_view(s)) : std::string();
+}
+std::string trim_ascii(std::string_view sv);
+bool is_non_local_fb2k_scheme(const char* p_path);
+void join_or_detach_thread(std::thread& t);
 
 // Path helpers
 std::wstring expand_and_trim_path(const std::wstring& raw_path);
@@ -94,7 +102,10 @@ extern cfg_string cfg_browser_path;
 extern cfg_bool   cfg_save_to_above_dir;
 
 std::wstring get_fb2k_profile_dir_w();
+std::wstring get_plugin_data_dir_w();
+std::wstring get_plugin_tools_dir_w();
 std::wstring fb2k_location_to_local_native_path_w(const char* p_path);
+metadb_handle_ptr create_local_metadb_handle(const std::wstring& local_path);
 std::wstring get_effective_wav_dir_w(const char* override_utf8 = nullptr);
 std::wstring get_target_wav_path_w(const char* override_wav_dir_utf8 = nullptr);
 std::wstring get_next_wav_path_w(const char* override_wav_dir_utf8 = nullptr);

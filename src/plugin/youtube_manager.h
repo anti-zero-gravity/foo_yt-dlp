@@ -18,15 +18,6 @@ enum class YoutubeDownloadState {
     Error,
 };
 
-struct YoutubeEntrySnapshot {
-    YoutubeTrackMeta     meta;
-    YoutubeDownloadState state = YoutubeDownloadState::Queued;
-    int                  wait_seconds = 0;
-    std::string          eta_text;
-    std::wstring         local_path;
-    std::string          error_text;
-};
-
 class YoutubeManager {
 public:
     static YoutubeManager& instance();
@@ -62,12 +53,16 @@ public:
         std::wstring& out_local_path,
         const std::wstring& extra_dir = L"");
 
-    // Set/get crawl anchor playlist & cursor (updated when user starts playback)
+    // Update crawl anchor on playback start and trigger sequential crawling when needed
     void set_crawl_anchor(size_t playlist_idx, size_t item_idx);
-    void schedule_next_crawl_main_thread(const std::string& finished_video_id);
+    void on_track_playback_started(
+        const std::string& video_id,
+        const std::string& watch_url,
+        bool is_fy_scheme);
+    void schedule_next_crawl_main_thread(const std::string& finished_video_id, bool advance_cursor = true);
 
-    // Ensure yt-dlp.exe is downloaded / ready for direct streaming (interruptible)
-    bool ensure_ytdlp_exe_ready(
+    // Ensure yt-dlp.exe is downloaded / ready (interruptible)
+    bool ensure_ytdlp_ready(
         std::wstring& out_ytdlp_exe,
         std::atomic<bool>* cancel_flag = nullptr,
         std::string* out_error = nullptr);
@@ -117,13 +112,13 @@ private:
 
     void cleanup_temp_head_wavs();
 
-    bool ensure_ytdlp_ready(std::wstring& out_ytdlp_exe, std::atomic<bool>* cancel_flag, std::string* out_error);
     void start_ytdlp_maintenance_async();
     void restore_pending_items_main_thread();
 
     void launch_worker_if_needed_locked(bool allow_extra_priority_worker);
     void crawler_worker_proc();
     void run_download_for_id(const std::string& video_id);
+    void fail_download_and_crawl_next(const std::string& video_id, std::string error_msg);
 
     void push_live_info_hint_async(const std::string& video_id);
     void replace_playlist_items_async(const std::string& video_id, const std::wstring& local_path);

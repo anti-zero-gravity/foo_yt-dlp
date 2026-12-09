@@ -16,6 +16,12 @@ struct FfmpegRenderRequest {
 inline constexpr double kYoutubeEarlyPlaySec = 20.0;
 
 bool delete_file_with_retry(const std::wstring& path, int max_attempts = 40, DWORD sleep_ms = 25);
+bool move_file_replace_with_retry(
+    const std::wstring& src,
+    const std::wstring& dst,
+    DWORD flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+    int max_attempts = 40,
+    DWORD sleep_ms = 10);
 bool ensure_directory_exists(const std::wstring& dir_path);
 bool has_loop_audio_extension(const std::wstring& path);
 bool read_wav_duration_seconds(const std::wstring& wav_path, double& out_seconds);

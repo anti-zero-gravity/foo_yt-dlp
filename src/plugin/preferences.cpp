@@ -138,7 +138,7 @@ private:
         SetItemUtf8(IDC_EDIT_FLYING_MS, std::to_string(get_effective_flying_overlap_ms()));
         uint32_t cur_delay = get_effective_seekbar_delay_ms();
         SetItemUtf8(IDC_EDIT_SEEKBAR_DELAY_MS, (cur_delay > 0u) ? std::to_string(cur_delay) : "");
-        SendDlgItemMessageW(IDC_EDIT_YT_DIR, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"YouTube WebM cache directory (blank = default)"));
+        SendDlgItemMessageW(IDC_EDIT_YT_DIR, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"YouTube cache directory (blank = default)"));
         SendDlgItemMessageW(IDC_EDIT_BROWSER_PATH, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"blank = default browser"));
 
         int mode_idx = (get_effective_render_mode() == RenderMode::Fb2kDsp) ? 1 : 0;
@@ -212,7 +212,7 @@ private:
             return;
         }
 
-        std::wstring tools_dir = join_path_w(join_path_w(get_fb2k_profile_dir_w(), L"foo_yt-dlp"), L"tools");
+        std::wstring tools_dir = get_plugin_tools_dir_w();
         std::wstring installed_path;
         std::wstring status_msg;
         if (install_ffmpeg_interactive(*this, tools_dir, installed_path, status_msg)) {
@@ -225,12 +225,13 @@ private:
     }
 
     void OnBrowseYoutubeDir(UINT, int, CWindow) {
-        std::wstring initial = get_effective_youtube_dir_w(GetItemUtf8(IDC_EDIT_YT_DIR).c_str());
-        pfc::string8 out_dir;
-        if (uBrowseForFolder(*this, "Select YouTube Cache Directory", out_dir)) {
-            SetItemUtf8(IDC_EDIT_YT_DIR, out_dir.c_str());
-        } else {
-            (void)initial;
+        if (!modal_dialog_scope::can_create()) return;
+        pfc::string8 current(GetItemUtf8(IDC_EDIT_YT_DIR).c_str());
+        if (current.is_empty()) {
+            current = wide_to_utf8(get_effective_youtube_dir_w()).c_str();
+        }
+        if (uBrowseForFolder(*this, "Select YouTube Cache Directory", current)) {
+            SetItemUtf8(IDC_EDIT_YT_DIR, current.c_str());
         }
     }
 
@@ -314,32 +315,26 @@ private:
         SetDlgItemTextW(IDC_LBL_YT_DIR_STATUS, yt_lbl.c_str());
     }
 
-    static uint32_t ParseFlyingOverlapMs(const std::string& raw) {
-        std::string trimmed;
+    static uint32_t ParseClampedUint(const std::string& raw, uint32_t default_val, uint32_t max_val) {
+        std::string digits;
         for (char c : raw) {
-            if (c >= '0' && c <= '9') trimmed.push_back(c);
+            if (c >= '0' && c <= '9') digits.push_back(c);
         }
-        if (trimmed.empty()) return kDefaultFlyingOverlapMs;
+        if (digits.empty()) return default_val;
         try {
-            unsigned long v = std::stoul(trimmed);
-            return (v > 1000ul) ? 1000u : static_cast<uint32_t>(v);
+            unsigned long v = std::stoul(digits);
+            return (v > max_val) ? max_val : static_cast<uint32_t>(v);
         } catch (...) {
-            return kDefaultFlyingOverlapMs;
+            return default_val;
         }
     }
 
+    static uint32_t ParseFlyingOverlapMs(const std::string& raw) {
+        return ParseClampedUint(raw, kDefaultFlyingOverlapMs, 1000u);
+    }
+
     static uint32_t ParseSeekbarDelayMs(const std::string& raw) {
-        std::string trimmed;
-        for (char c : raw) {
-            if (c >= '0' && c <= '9') trimmed.push_back(c);
-        }
-        if (trimmed.empty()) return 0u;
-        try {
-            unsigned long v = std::stoul(trimmed);
-            return (v > 999ul) ? 999u : static_cast<uint32_t>(v);
-        } catch (...) {
-            return 0u;
-        }
+        return ParseClampedUint(raw, 0u, 999u);
     }
 
     std::string GetItemUtf8(int id) const {
