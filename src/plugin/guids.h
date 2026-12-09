@@ -57,10 +57,16 @@ inline constexpr GUID guid_cfg_youtube_dir = {
     0xa6ae8d11, 0x61c0, 0x416b, { 0xa1, 0xf2, 0x2d, 0xea, 0xec, 0xe9, 0x72, 0x84 }
 };
 
-// cfg_var: Flying overlap lead time in ms for Phase B split playback (default 80)
+// cfg_var: Flying overlap lead time in ms for Phase B split playback (default 210)
 // {FFE381D0-7D0E-4FBA-91CF-F13021298F68}
 inline constexpr GUID guid_cfg_flying_overlap_ms = {
     0xffe381d0, 0x7d0e, 0x4fba, { 0x91, 0xcf, 0xf1, 0x30, 0x21, 0x29, 0x8f, 0x68 }
+};
+
+// cfg_var: Seekbar delay in ms for network-audio lag (default 0, range 0-999)
+// {D29F4D2A-9B14-4C8B-8E77-3A91C0B4E512}
+inline constexpr GUID guid_cfg_seekbar_delay_ms = {
+    0xd29f4d2a, 0x9b14, 0x4c8b, { 0x8e, 0x77, 0x3a, 0x91, 0xc0, 0xb4, 0xe5, 0x12 }
 };
 
 // Input entry GUID ("fb2k-playsound YouTube")

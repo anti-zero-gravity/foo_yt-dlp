@@ -27,7 +27,7 @@
 
 > **Note**: Do not run alongside `foo_youtube` or other YouTube components, as YouTube URL handling will conflict.
 
-`foo_yt-dlp.dll` passes the URL to `yt-dlp.exe` (nightly) and registers the cached audio (`bestaudio`, such as WebM) in the playlist. Because these cached files are not deleted automatically, please manage and remove them yourself as needed.
+`foo_yt-dlp.dll` passes the URL to `yt-dlp.exe` (nightly) and registers the cached audio (`bestaudio`; thumbnail-embedded `.opus` / `.m4a` formatted as `[<abr>kbps][<asr>k(<format_id>)].<ext>` when `ffmpeg.exe` is available) in the playlist. Because these cached files are not deleted automatically, please manage and remove them yourself as needed.
 
 ### 2.1 Automatic `yt-dlp.exe` (nightly) Management
 - Uses `<foobar2000 profile>\foo_yt-dlp\tools\yt-dlp.exe` (no manual path configuration required).
@@ -80,6 +80,8 @@
 ## 4. Optional Feature: External Player (`playsound.exe`) Output Bridge
 
 ### 4.1 Preferences & Registry Synchronization
+- **`Seekbar Delay (ms)`**: `0–999` ms (`0` ms when blank). Delays the virtual playback clock start on foobar2000 to compensate for network-audio playback lag.
+- **`image.wav` Max Buffer Length**: Up to 360 min (21,600 s) on x64, and up to 120 min (7,200 s) on x86.
 1. **WAV Output Directory**: Folder where `image.wav` is written (allows users who prefer specific playback storage setups to choose any drive or directory, such as an HDD, SSD, or RAM disk).
 2. **Executable Paths & `ffmpeg.exe` Auto-Detection / Install**:
    - `playsound.exe`: Defaults to the bundled 32-bit `playsound.exe`; can be overridden with a custom path.

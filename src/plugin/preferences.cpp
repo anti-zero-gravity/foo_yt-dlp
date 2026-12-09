@@ -31,6 +31,7 @@ public:
         std::string yt_dir = GetItemUtf8(IDC_EDIT_YT_DIR);
         std::string browser_path = GetItemUtf8(IDC_EDIT_BROWSER_PATH);
         std::string flying_str = GetItemUtf8(IDC_EDIT_FLYING_MS);
+        std::string delay_str = GetItemUtf8(IDC_EDIT_SEEKBAR_DELAY_MS);
 
         if (expand_and_trim_path(utf8_to_wide(mask_str)).empty()) {
             mask_str = "0";
@@ -39,6 +40,8 @@ public:
 
         uint32_t flying_ms = ParseFlyingOverlapMs(flying_str);
         SetItemUtf8(IDC_EDIT_FLYING_MS, std::to_string(flying_ms));
+        uint32_t delay_ms = ParseSeekbarDelayMs(delay_str);
+        if (!delay_str.empty()) SetItemUtf8(IDC_EDIT_SEEKBAR_DELAY_MS, std::to_string(delay_ms));
 
         int sel = static_cast<int>(SendDlgItemMessageW(IDC_CMB_RENDER_MODE, CB_GETCURSEL, 0, 0));
         if (sel < 0) sel = 0;
@@ -51,6 +54,7 @@ public:
         cfg_youtube_dir = yt_dir.c_str();
         cfg_browser_path = browser_path.c_str();
         cfg_flying_overlap_ms = flying_ms;
+        cfg_seekbar_delay_ms = delay_ms;
 
         std::wstring eff_dir = get_effective_wav_dir_w();
         if (!eff_dir.empty()) {
@@ -81,6 +85,7 @@ public:
         SetItemUtf8(IDC_EDIT_YT_DIR, "");
         SetItemUtf8(IDC_EDIT_BROWSER_PATH, "");
         SetItemUtf8(IDC_EDIT_FLYING_MS, "210");
+        SetItemUtf8(IDC_EDIT_SEEKBAR_DELAY_MS, "");
         SendDlgItemMessageW(IDC_CMB_RENDER_MODE, CB_SETCURSEL, 0, 0);
         m_loading = false;
 
@@ -97,6 +102,7 @@ public:
         COMMAND_HANDLER_EX(IDC_EDIT_YT_DIR, EN_CHANGE, OnAnyEditChange)
         COMMAND_HANDLER_EX(IDC_EDIT_BROWSER_PATH, EN_CHANGE, OnAnyEditChange)
         COMMAND_HANDLER_EX(IDC_EDIT_FLYING_MS, EN_CHANGE, OnAnyEditChange)
+        COMMAND_HANDLER_EX(IDC_EDIT_SEEKBAR_DELAY_MS, EN_CHANGE, OnAnyEditChange)
         COMMAND_HANDLER_EX(IDC_CMB_RENDER_MODE, CBN_SELCHANGE, OnAnyEditChange)
         COMMAND_HANDLER_EX(IDC_BTN_BROWSE_WAV_DIR, BN_CLICKED, OnBrowseWavDir)
         COMMAND_HANDLER_EX(IDC_BTN_BROWSE_PLAYSOUND, BN_CLICKED, OnBrowsePlaysound)
@@ -130,6 +136,8 @@ private:
         SetItemUtf8(IDC_EDIT_YT_DIR, cfg_youtube_dir.get().c_str());
         SetItemUtf8(IDC_EDIT_BROWSER_PATH, cfg_browser_path.get().c_str());
         SetItemUtf8(IDC_EDIT_FLYING_MS, std::to_string(get_effective_flying_overlap_ms()));
+        uint32_t cur_delay = get_effective_seekbar_delay_ms();
+        SetItemUtf8(IDC_EDIT_SEEKBAR_DELAY_MS, (cur_delay > 0u) ? std::to_string(cur_delay) : "");
         SendDlgItemMessageW(IDC_EDIT_YT_DIR, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"YouTube WebM cache directory (blank = default)"));
         SendDlgItemMessageW(IDC_EDIT_BROWSER_PATH, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"blank = default browser"));
 
@@ -320,6 +328,20 @@ private:
         }
     }
 
+    static uint32_t ParseSeekbarDelayMs(const std::string& raw) {
+        std::string trimmed;
+        for (char c : raw) {
+            if (c >= '0' && c <= '9') trimmed.push_back(c);
+        }
+        if (trimmed.empty()) return 0u;
+        try {
+            unsigned long v = std::stoul(trimmed);
+            return (v > 999ul) ? 999u : static_cast<uint32_t>(v);
+        } catch (...) {
+            return 0u;
+        }
+    }
+
     std::string GetItemUtf8(int id) const {
         HWND hCtrl = GetDlgItem(id);
         if (!hCtrl) return {};
@@ -346,6 +368,7 @@ private:
                GetItemUtf8(IDC_EDIT_YT_DIR) != std::string(cfg_youtube_dir.get().c_str()) ||
                GetItemUtf8(IDC_EDIT_BROWSER_PATH) != std::string(cfg_browser_path.get().c_str()) ||
                ParseFlyingOverlapMs(GetItemUtf8(IDC_EDIT_FLYING_MS)) != get_effective_flying_overlap_ms() ||
+               ParseSeekbarDelayMs(GetItemUtf8(IDC_EDIT_SEEKBAR_DELAY_MS)) != get_effective_seekbar_delay_ms() ||
                static_cast<t_uint32>(sel) != cfg_render_mode.get_value();
     }
 

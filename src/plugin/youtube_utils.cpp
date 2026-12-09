@@ -344,7 +344,8 @@ void extract_meta_from_json_object(const JsonValue& obj, YoutubeTrackMeta& out) 
 
 bool is_yt_scheme_url(std::string_view url) {
     std::string s = to_lower_ascii(trim_ascii(url));
-    return s.rfind("yt+http://", 0) == 0 || s.rfind("yt+https://", 0) == 0;
+    return s.rfind("yt+http://", 0) == 0 || s.rfind("yt+https://", 0) == 0 ||
+           s.rfind("fy+http://", 0) == 0 || s.rfind("fy+https://", 0) == 0;
 }
 
 std::string strip_yt_scheme(std::string_view url) {
@@ -584,14 +585,14 @@ std::wstring build_youtube_cache_filename(
     const std::wstring& uploader,
     const std::wstring& title,
     int duration_seconds,
-    const std::wstring& acodec,
+    const std::wstring& format_id,
     int asr_hz,
     int abr_kbps,
     const std::wstring& ext) {
 
     std::wstring clean_uploader = sanitize_filename_field(uploader, 48);
     std::wstring clean_title = sanitize_filename_field(title, 100);
-    std::wstring clean_codec = sanitize_filename_field(acodec.empty() ? L"opus" : acodec, 16);
+    std::wstring clean_format_id = sanitize_filename_field(format_id, 16);
     std::wstring clean_ext = sanitize_filename_field(ext.empty() ? L"webm" : ext, 10);
     if (!clean_ext.empty() && clean_ext.front() == L'.') {
         clean_ext.erase(clean_ext.begin());
@@ -609,11 +610,14 @@ std::wstring build_youtube_cache_filename(
     name += L"][";
     name += format_duration_ms_style(duration_seconds);
     name += L"][";
-    name += clean_codec;
-    name += L"][";
-    name += format_asr_khz(asr_hz);
-    name += L"][";
     name += std::to_wstring(abr_kbps);
+    name += L"kbps][";
+    name += format_asr_khz(asr_hz);
+    if (!clean_format_id.empty()) {
+        name += L"(";
+        name += clean_format_id;
+        name += L")";
+    }
     name += L"].";
     name += clean_ext;
     return name;

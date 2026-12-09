@@ -27,7 +27,7 @@
 
 > **ご注意**: `foo_youtube` 等の YouTube 連携コンポーネントとは URL 処理が競合するため、併用しないでください。
 
-`foo_yt-dlp.dll` は `yt-dlp.exe`（nightly）へ URL を渡し、`bestaudio` オプションで取得した音声キャッシュ（WebM 等）をプレイリストへ登録します。このキャッシュファイルは自動削除されないため、ユーザー管理のもと随時削除してください。
+`foo_yt-dlp.dll` は `yt-dlp.exe`（nightly）へ URL を渡し、`bestaudio` オプションで取得した音声キャッシュ（`ffmpeg.exe` 利用可能時はサムネイル埋め込みの `.opus` / `.m4a`、`[<abr>kbps][<asr>k(<format_id>)].<ext>` 形式）をプレイリストへ登録します。このキャッシュファイルは自動削除されないため、ユーザー管理のもと随時削除してください。
 
 ### 2.1 `yt-dlp.exe`（nightly）自動管理
 - データフォルダ（`<foobar2000 プロファイル>\foo_yt-dlp\tools\yt-dlp.exe`）の `yt-dlp.exe` を使用する（手動パス設定は不要）。
@@ -80,6 +80,8 @@
 ## 4. オプション機能：外部プレイヤー（`playsound.exe`）出力ブリッジ
 
 ### 4.1 Preferences（設定画面）とレジストリ連動
+- **`Seekbar Delay (ms)`**: `0–999` ms（空欄時 `0` ms）の遅延設定。ネットワークオーディオ再生時のラグに合わせて、foobar2000 側の仮想再生クロック開始を遅らせる。
+- **`image.wav` 最大バッファ長**: x64 版は最大 360 分（21600 秒）、x86 版は最大 120 分（7200 秒）。
 1. **WAV Output Directory**: `image.wav` を出力するフォルダパス（再生用ストレージにこだわりたいユーザー向けに、HDD・SSD・RAM ディスクなど任意のドライブ／ディレクトリを選択可能）。
 2. **実行ファイルパスと `ffmpeg.exe` 自動検出・自動導入**:
    - `playsound.exe`: 既定はプラグイン同梱の 32bit `playsound.exe` を自動参照し、任意パスへの変更も可能。

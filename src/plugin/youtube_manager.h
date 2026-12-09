@@ -62,6 +62,10 @@ public:
         std::wstring& out_local_path,
         const std::wstring& extra_dir = L"");
 
+    // Set/get crawl anchor playlist & cursor (updated when user starts playback)
+    void set_crawl_anchor(size_t playlist_idx, size_t item_idx);
+    void schedule_next_crawl_main_thread(const std::string& finished_video_id);
+
     // Ensure yt-dlp.exe is downloaded / ready for direct streaming (interruptible)
     bool ensure_ytdlp_exe_ready(
         std::wstring& out_ytdlp_exe,
@@ -142,6 +146,9 @@ private:
     std::unordered_map<std::string, EntryRecord> m_entries;
     std::deque<std::string> m_queue;
     std::unordered_set<std::string> m_streaming_ids;
+    std::unordered_set<std::string> m_errored_video_ids;
+    size_t m_crawl_playlist_idx = static_cast<size_t>(-1);
+    size_t m_crawl_cursor_idx = 0;
     std::atomic<uint64_t> m_hint_seq{1};
     std::atomic<uint64_t> m_query_seq{1};
 

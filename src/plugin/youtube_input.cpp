@@ -76,7 +76,10 @@ public:
             throw exception_io_unsupported_format();
         }
         m_watch_url = make_watch_url(m_video_id);
-        YoutubeManager::instance().ensure_registered_and_queued(m_video_id, m_watch_url);
+        m_is_fy_scheme = (_strnicmp(p_path, "fy+http", 7) == 0);
+        if (!m_is_fy_scheme) {
+            YoutubeManager::instance().ensure_registered_and_queued(m_video_id, m_watch_url);
+        }
     }
 
     void get_info(file_info& p_info, abort_callback& p_abort) {
@@ -111,6 +114,48 @@ public:
             m_total_samples = static_cast<uint64_t>(kDummySampleRate);
             m_pos_samples = 0;
             return;
+        }
+
+        if (m_is_fy_scheme && is_playback && !m_video_id.empty()) {
+            YoutubeManager::instance().ensure_registered_and_queued(m_video_id, m_watch_url);
+            const std::string cur_vid = m_video_id;
+            fb2k::inMainThread([cur_vid]() {
+                auto pm = playlist_manager::get();
+                metadb_handle_ptr next_h;
+                pfc::list_t<t_playback_queue_item> q;
+                pm->queue_get_contents(q);
+                if (q.get_count() > 0 && q[0].m_handle.is_valid()) {
+                    next_h = q[0].m_handle;
+                } else {
+                    t_size pl = pm->get_playing_playlist();
+                    if (pl == pfc_infinite) pl = pm->get_active_playlist();
+                    if (pl == pfc_infinite) return;
+                    const t_size cnt = pm->playlist_get_item_count(pl);
+                    t_size cur_idx = pfc_infinite;
+                    for (t_size i = 0; i < cnt; ++i) {
+                        metadb_handle_ptr h;
+                        if (!pm->playlist_get_item_handle(h, pl, i) || !h.is_valid()) continue;
+                        if (extract_video_id(h->get_path()) == cur_vid) {
+                            cur_idx = i;
+                            YoutubeManager::instance().set_crawl_anchor(pl, i);
+                            break;
+                        }
+                    }
+                    if (cur_idx != pfc_infinite && cur_idx + 1 < cnt) {
+                        pm->playlist_get_item_handle(next_h, pl, cur_idx + 1);
+                    }
+                }
+                if (next_h.is_valid()) {
+                    const char* np = next_h->get_path();
+                    if (np && is_yt_scheme_url(np) && !is_yt_query_placeholder_url(np)) {
+                        std::string next_vid = extract_video_id(np);
+                        std::wstring dummy_local;
+                        if (!next_vid.empty() && next_vid != cur_vid && !YoutubeManager::instance().try_get_cached_local_file(next_vid, dummy_local)) {
+                            YoutubeManager::instance().ensure_registered_and_queued(next_vid, make_watch_url(next_vid));
+                        }
+                    }
+                }
+            });
         }
 
         if (!m_video_id.empty()) {
@@ -196,6 +241,7 @@ public:
 private:
     static constexpr uint32_t kDummySampleRate = 48000;
     bool        m_is_placeholder = false;
+    bool        m_is_fy_scheme = false;
     std::string m_video_id;
     std::string m_watch_url;
     uint64_t    m_total_samples = 0;
@@ -380,7 +426,9 @@ std::string resolve_track_browser_url(const metadb_handle_ptr& track) {
         if (is_youtube_url(path) && !is_yt_query_placeholder_url(path)) {
             std::string vid = extract_video_id(path);
             if (!vid.empty()) return make_watch_url(vid);
-            if (_strnicmp(path, "yt+http", 7) == 0) return std::string(path + 3);
+            if (_strnicmp(path, "yt+http", 7) == 0 || _strnicmp(path, "fy+http", 7) == 0) {
+                return std::string(path + 3);
+            }
             return std::string(path);
         }
         if (_strnicmp(path, "https://", 8) == 0 || _strnicmp(path, "http://", 7) == 0) {

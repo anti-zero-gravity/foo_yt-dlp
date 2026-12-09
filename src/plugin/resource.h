@@ -33,3 +33,4 @@
 #define IDC_EDIT_FLYING_MS              1019
 #define IDC_EDIT_BROWSER_PATH           1020
 #define IDC_BTN_BROWSE_BROWSER          1021
+#define IDC_EDIT_SEEKBAR_DELAY_MS       1022

@@ -17,7 +17,7 @@ namespace {
 
 // Full-track virtual buffer ceiling: allows foobar2000 to decode the entire track upfront
 // in one burst and sleep completely (0% decoder CPU / 0 disk I/O) while playsound.exe plays.
-constexpr double kFullTrackBufferSec = (sizeof(void*) >= 8) ? 3600.0 : 1200.0; // 60 min (x64) / 20 min (x86)
+constexpr double kFullTrackBufferSec = (sizeof(void*) >= 8) ? 21600.0 : 7200.0; // 360 min (x64) / 120 min (x86)
 constexpr DWORD  kHeartbeatTimerMs   = 250;    // Low-frequency 4 Hz fallback heartbeat (UI uses live QPC)
 constexpr double kSeekWaitMaxSec     = 0.065;  // Max wait after flush() for main-thread on_playback_seek(t)
 constexpr double kEosTailGraceSec    = 1.500;  // Max tail wait at track EOF for playsound.exe SND_SYNC natural exit
@@ -426,7 +426,11 @@ protected:
                     m_is_preparing_active.store(false, std::memory_order_release);
                     m_is_playing_active.store(false, std::memory_order_release);
                 } else {
-                    const uint64_t effective_start_qpc = launch_qpc ? launch_qpc : now;
+                    const uint64_t delay_ms = static_cast<uint64_t>(get_effective_seekbar_delay_ms());
+                    LARGE_INTEGER fq{};
+                    QueryPerformanceFrequency(&fq);
+                    const uint64_t delay_ticks = (fq.QuadPart > 0 && delay_ms > 0) ? ((static_cast<uint64_t>(fq.QuadPart) * delay_ms) / 1000ULL) : 0ULL;
+                    const uint64_t effective_start_qpc = (launch_qpc ? launch_qpc : now) + delay_ticks;
                     start_clock_at(effective_start_qpc);
                     m_state = PlayState::Playing;
                     m_is_preparing_active.store(false, std::memory_order_release);
@@ -606,12 +610,47 @@ protected:
                 }
                 const bool grace_expired = qpc_elapsed_sec(m_pending_since_qpc, now) >= kEosTailGraceSec;
                 if (!ps_running || grace_expired) {
-                    metadb_handle_ptr next = m_pending_track;
-                    m_pending_track.release();
-                    m_has_pending_track = false;
-                    m_pending_since_qpc = 0;
-                    m_eos_signaled = false;
-                    begin_prepare(next, 0.0, false);
+                    bool queue_resolved = false;
+                    metadb_handle_ptr queue_override;
+                    bool need_dispatch = false;
+                    {
+                        std::lock_guard<std::mutex> g(m_async_mutex);
+                        if (m_pending_queue_resolved) {
+                            queue_resolved = true;
+                            queue_override = m_pending_queue_track;
+                            m_pending_queue_resolved = false;
+                            m_pending_queue_checking = false;
+                            m_pending_queue_track.release();
+                        } else if (!m_pending_queue_checking) {
+                            m_pending_queue_checking = true;
+                            need_dispatch = true;
+                        }
+                    }
+                    if (need_dispatch) {
+                        fb2k::inMainThread([]() {
+                            metadb_handle_ptr q_head;
+                            pfc::list_t<t_playback_queue_item> q_items;
+                            playlist_manager::get()->queue_get_contents(q_items);
+                            if (q_items.get_count() > 0 && q_items[0].m_handle.is_valid()) {
+                                q_head = q_items[0].m_handle;
+                            }
+                            std::lock_guard<std::mutex> g(bridge().mutex);
+                            if (bridge().active_output) {
+                                std::lock_guard<std::mutex> ag(bridge().active_output->m_async_mutex);
+                                bridge().active_output->m_pending_queue_track = q_head;
+                                bridge().active_output->m_pending_queue_resolved = true;
+                                bridge().active_output->m_pending_queue_checking = false;
+                            }
+                        });
+                    }
+                    if (queue_resolved) {
+                        metadb_handle_ptr next = queue_override.is_valid() ? queue_override : m_pending_track;
+                        m_pending_track.release();
+                        m_has_pending_track = false;
+                        m_pending_since_qpc = 0;
+                        m_eos_signaled = false;
+                        begin_prepare(next, 0.0, false);
+                    }
                 }
             }
         }
@@ -1188,6 +1227,9 @@ private:
 
     bool m_has_pending_track = false;
     metadb_handle_ptr m_pending_track;
+    bool m_pending_queue_checking = false;
+    bool m_pending_queue_resolved = false;
+    metadb_handle_ptr m_pending_queue_track;
 
     std::mutex m_async_mutex;
     metadb_handle_ptr m_fallback_track;

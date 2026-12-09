@@ -5,7 +5,7 @@
 
 DECLARE_COMPONENT_VERSION(
     "yt-dlp Audio Bridge",
-    "1.0.0",
+    "1.0.1",
     "yt-dlp Audio Bridge (foo_yt-dlp.dll)\n"
     "Direct yt-dlp YouTube integration, FFmpeg media audio decoder, and 24-bit PCM WAV (pcm_s24le) + playsound.exe output bridge for foobar2000 v2.0+.");
 

@@ -15,6 +15,7 @@ cfg_string cfg_affinity_mask(guid_cfg_affinity_mask, "0");
 cfg_uint   cfg_render_mode(guid_cfg_render_mode, static_cast<t_uint32>(RenderMode::FfmpegDirect));
 cfg_string cfg_youtube_dir(guid_cfg_youtube_dir, "");
 cfg_uint   cfg_flying_overlap_ms(guid_cfg_flying_overlap_ms, kDefaultFlyingOverlapMs);
+cfg_uint   cfg_seekbar_delay_ms(guid_cfg_seekbar_delay_ms, 0u);
 cfg_bool   cfg_auto_play_on_add(guid_cfg_auto_play_on_add, true);
 cfg_string cfg_browser_path(guid_cfg_browser_path, "");
 cfg_bool   cfg_save_to_above_dir(guid_cfg_save_to_above_dir, false);
@@ -786,6 +787,11 @@ std::wstring fb2k_location_to_local_native_path_w(const char* p_path) {
 uint32_t get_effective_flying_overlap_ms() {
     uint32_t v = static_cast<uint32_t>(cfg_flying_overlap_ms.get_value());
     return (v > 1000u) ? 1000u : v;
+}
+
+uint32_t get_effective_seekbar_delay_ms() {
+    uint32_t v = static_cast<uint32_t>(cfg_seekbar_delay_ms.get_value());
+    return (v > 999u) ? 999u : v;
 }
 
 RenderMode get_effective_render_mode() {

@@ -39,7 +39,7 @@ std::wstring build_youtube_cache_filename(
     const std::wstring& uploader,
     const std::wstring& title,
     int duration_seconds,
-    const std::wstring& acodec,
+    const std::wstring& format_id,
     int asr_hz,
     int abr_kbps,
     const std::wstring& ext);

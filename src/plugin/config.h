@@ -88,6 +88,7 @@ extern cfg_string cfg_affinity_mask;
 extern cfg_uint   cfg_render_mode;
 extern cfg_string cfg_youtube_dir;
 extern cfg_uint   cfg_flying_overlap_ms;
+extern cfg_uint   cfg_seekbar_delay_ms;
 extern cfg_bool   cfg_auto_play_on_add;
 extern cfg_string cfg_browser_path;
 extern cfg_bool   cfg_save_to_above_dir;
@@ -103,6 +104,7 @@ std::wstring get_effective_youtube_dir_w(const char* override_utf8 = nullptr);
 std::wstring get_effective_browser_exe_w(const char* override_utf8 = nullptr);
 std::wstring get_ytdlp_exe_path_w();
 uint32_t get_effective_flying_overlap_ms();
+uint32_t get_effective_seekbar_delay_ms();
 RenderMode get_effective_render_mode();
 #endif
 
